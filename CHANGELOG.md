@@ -1,0 +1,57 @@
+# Changelog
+
+## 2026-11-28: the React kit with its own login is refused
+
+- **The check:** `install-frontend.sh` stops with exit 2 on a host made from `laravel/react-starter-kit` (its
+  composer.json's name, or `laravel/fortify` in its require). The message names the command for the blank kit.
+- **Why:** that kit signs people in on its own (Fortify, its settings pages and dashboard), while the estate's
+  frontends sign in through the backend. The app's install also empties `routes/web.php`, so the kit's settings pages
+  then import Wayfinder routes that no longer exist, and `npm run build` fails ("Could not load
+  /resources/js/routes/profile"). Before, the host was only checked for `resources/js/app.tsx`, which both kits have.
+
+## 2026-11-28: the host's post-update scripts are off during the install
+
+- **The failure:** in a run on a fresh blank React kit, the resolution finished, then the kit's `post-update-cmd`
+  (`php artisan boost:update`) failed because Boost was not set up yet, and the install rolled back.
+- **The fix:** `ROINTA_UPDATE_ARGS` now always includes `--no-scripts`. The new `ROINTA_DUMP_ARGS` (prod:
+  `--no-dev --optimize`) is for the `composer dump-autoload` the app's script runs right after the update, which runs
+  `package:discover`.
+- **An old copy stops in dev:** a copy of the script that differs from the estate's `installer/install-<side>.sh`, such
+  as one copied into the host earlier, stops with exit 2 and names the current one to run. In prod there is no estate
+  to hold it to, so the copy just runs.
+- **Windows: npm started by a quoted name.**
+  - **The problem:** on this machine's Windows (10.0.26300), cmd.exe gives a batch file started as `""npm" …"` the
+    current folder as its own (`%~dp0`). That quoted form is how cross-spawn, and so the shadcn CLI, starts npm. Its
+    `npm.cmd` then looks for npm in the host's `node_modules`, and `o-display:install`'s `shadcn add` failed with
+    "Cannot find module …\node_modules\npm\bin\npm-cli.js". The same happens from PowerShell and with Program Files'
+    Node.
+  - **The workaround:** the installer tests cmd.exe once. Where it does this, an `npm.cmd` and `npx.cmd` naming
+    Node and npm by their full paths go first on the PATH, in the run's work folder and for that run alone. Elsewhere
+    nothing changes.
+
+## 2026-11-28: one resolution with the hand-off
+
+- **The hand-off's runtime:** with the hand-off, the server script's runtime packages (`SERVER_REQUIRES`, plus
+  RoadRunner's when `OCTANE_SERVER=roadrunner`) are required in the app's one resolution.
+- **`ROINTA_RESOLVED=yes`:** the hand-off passes it, so the server script resolves nothing again. Before, it ran its
+  own `composer require --with-all-dependencies`, a second resolution.
+
+## 2026-11-28: generic install scripts
+
+- **`install-backend.sh`** and **`install-frontend.sh`**: the estate's two generic host installers, twins that differ
+  in their `SIDE` line alone. One standalone file each, run inside a fresh Laravel host (`laravel/laravel`, or the
+  blank React kit). They need no rointa package or `vendor/`.
+  - They own everything that is not an app's: the prerequisites (apt on Linux; Herd's PHP, `composer.phar` and nvm's
+    Node on Windows and macOS, which are reported, never installed), the mode, the app's choice (`--app=<name>` by the
+    kx-/ko- rule, or `--script=<path|url>`), the estate's access (dev: one symlinked `<estate>/*` path repository;
+    prod: one VCS repository per package the app lists, the token through `composer config --auth`), the Laravel
+    upgrade (`--from=<old host>`: `.env`, `auth.json`, `public/brand`, data and packages carried, the old host never
+    written to), the rollback (composer.json, composer.lock, `.env` and `auth.json` restored), the summary, and the
+    prod hand-off to the side's Ubuntu server script with `APP_PACKAGE`.
+  - The app's script (`<package>/scripts/install-host.sh`) is read from the estate in dev, and fetched from
+    github.com/rointa at the release's tag in prod (the token in a header, never a URL nor git's config). It is run
+    through a small contract: `describe`, `help`, `configure`, `install`, `ROINTA_*` variables, report lines, and exit
+    codes 0/1/2/3.
+  - `--prerequisites-only` prepares a blank server before the host exists.
+  - README: getting the scripts (clone, or one file with the token in a header), usage, the contract, a new app.
+- `.gitattributes`: `*.sh` checked out with LF.
