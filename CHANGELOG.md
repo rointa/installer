@@ -1,5 +1,26 @@
 # Changelog
 
+## 2026-12-05: one command, `bash install.sh <app> <folder>`
+
+- **One file for both sides:** `install.sh` replaces the twins `install-backend.sh` and `install-frontend.sh`, which
+  stay as two-line wrappers (`--side=`). The side comes from the host (the blank React kit, or a `rointa/ko-*` require,
+  is a frontend), or for a host still to make from its folder's name (`back*`, `api*` / `front*`, `web*`, `site*`,
+  `www*`), else `--side`.
+- **The host is made:** a missing or empty folder is made with the side's kit after "Go on" (`--create` /
+  `--no-create`, asked: yes). Before, the run stopped and named the `create-project` command.
+- **Standard steps:** an app whose script's `describe` says `steps=standard` and `env=<PREFIX>` is installed by the
+  installer's own backend or frontend steps, generalised from kx-nexus' and ko-nexus' scripts. The eight
+  orchestrators' scripts (nexus, ora, asfram, ngonbe) are now such manifests, so a new app needs no install logic.
+- **The two sides find each other:** the other side's folder is the host's name with back and front swapped. The
+  frontend reads the backend's `.env` (found beside the host, in Herd's parked folders or among its links) for the
+  API's address, the realtime key, testing mode, the name and the locales. The backend gets `--demo`.
+- **Herd (dev):** a host whose folder is not parked is linked (`herd link`). On Windows, a `.test` name missing from
+  the hosts file is added after the install through an elevated PowerShell (`--hosts-entry` / `--no-hosts-entry`,
+  asked: yes).
+- **Positional arguments:** `<app>` then `<host folder>`, beside `--app` and `--host`. The dev estate defaults to the
+  one holding the installer.
+- **New in the contract's environment:** `ROINTA_HERD`, `ROINTA_INSTALLER`, `ROINTA_APP_TITLE`, `ROINTA_APP_ENV`.
+
 ## 2026-11-28: the React kit with its own login is refused
 
 - **The check:** `install-frontend.sh` stops with exit 2 on a host made from `laravel/react-starter-kit` (its
