@@ -11,3 +11,4 @@ composer.phar
 .php-cs-fixer.cache
 .DS_Store
 Thumbs.db
+/composer.lock

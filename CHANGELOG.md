@@ -1,5 +1,52 @@
 # Changelog
 
+## 2026-12-06: standalone hosts, artisan commands, the token first, upgrades
+
+- **Standalone side:** `--side=standalone` puts both sides on one host: the blank React kit, requiring
+  `rointa/kx-<app>` and `rointa/ko-<app>`.
+  - The frontend calls its own API: `FRONTEND_URL` is `APP_URL`, and `BACKEND_API_URL` is `APP_URL/api/v1`.
+  - Both sides' scripts must say `steps=standard`. Their `install` runs in phases (`ROINTA_PHASES`): both requires,
+    the one update, the backend's installer, then the frontend's.
+  - The frontend's `o-bases:install` reads its realtime key from the host's own `.env`.
+  - The frontend runs no `migrate`: the kit's `0001_01_01_*` migrations would build the tables `x-bases:migrate` has
+    already built.
+  - No hand-off: the server scripts provision one side each.
+  - The serve line is `x-bases:serve --workers=8`: one Octane serves the pages and the API they call.
+- **The side is asked:** its default comes from the host (a React kit requiring a `kx-*` is standalone) or from its
+  folder's name. A laravel/laravel host is a backend without a question.
+- **Artisan:** the repository is now also a Laravel package, `rointa/installer`.
+  - `php artisan rointa:install <app>` and `php artisan rointa:upgrade` run `install.sh` with bash for the app they
+    run in.
+  - The script runs from a temporary copy, since `composer update` replaces `vendor/`.
+  - The host's `.env` keys are taken out of the child's environment.
+  - On Windows, bash is Git Bash.
+  - `--set=KEY=VALUE` is a new alias of `--env=KEY=VALUE`, because artisan takes every `--env*` option as its own.
+- **Prerequisites first, and optional:**
+  - they are checked right after the side, before any question about the app;
+  - what is missing is installed when chosen (asked: yes; `--skip-prerequisites`, `--install-prerequisites`);
+  - on macOS and Windows, PHP and Composer now come from php.new (Herd Lite), whose folder is also searched;
+  - declined, the run goes on while it can.
+- **The GitHub token, first:** in prod it is asked right after the mode, before anything is read from GitHub.
+  - Pressing enter takes the token already found: the host's `auth.json`, the old host's, or Composer's global auth.
+  - GitHub then checks it (`/rate_limit`). A refused token stops the run with exit 2; GitHub out of reach only
+    warns.
+  - Before, the question came after the release, and Composer's global auth was read silently after the
+    prerequisites.
+- **Laravel held to the estate's:** the `laravel/framework` constraints of the app's base packages are read from the
+  closure on disk (dev), or from the base packages' composer.json at the release's tag (prod).
+  - An existing host whose Laravel misses them is refused before anything changes.
+  - A backend made by the run uses `laravel/laravel:^<major>.0`.
+  - The React kit, which has no releases, is checked once made.
+- **Upgrades:** `--upgrade` (`rointa:upgrade`) installs a new release over an installed host.
+  - Its side, mode, app, organization and estate come from the host's new `.rointa-install` record, which every
+    successful run writes (nothing secret in it), or else from its composer.json.
+  - The release is asked again. Testing mode defaults to the host's own.
+- **GitHub organization:** `--github-org=NAME` (or `--app=<org>/<name>`) reads the repositories from another
+  organization. The Composer vendor stays `rointa`.
+- **Public README:** no private paths or domains; the blank-server steps download the script without a token.
+- **MIT licence:** `LICENSE` (copyright Rointa) and `"license": "MIT"` in composer.json. The installer alone; the
+  estate's packages stay proprietary.
+
 ## 2026-12-05: one command, `bash install.sh <app> <folder>`
 
 - **One file for both sides:** `install.sh` replaces the twins `install-backend.sh` and `install-frontend.sh`, which

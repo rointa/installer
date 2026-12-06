@@ -1,17 +1,22 @@
 #!/usr/bin/env bash
 # =====================================================================================================================
 # rointa/installer: an estate app on a fresh Laravel host, in one run. One file, standalone: it needs no rointa package,
-# no vendor/ and no access to the estate before it runs. The same file installs both sides:
+# no vendor/ and no access to the estate before it runs. The same file installs every side:
 #
 #   bash install.sh <app> [<host folder>] [options]
+#   php artisan rointa:install <app> [options]      # the same, from a fresh Laravel host requiring rointa/installer
 #
 #   bash Repos/installer/install.sh asfram C:/Users/me/Api/back-asfram    # a backend; the host is made when missing
 #   bash Repos/installer/install.sh asfram C:/Herd/front-asfram           # its frontend; the backend's .env is found
+#   bash install.sh asfram /srv/asfram --side=standalone                  # both in one host: the frontend calls its own API
 #   cd backnexus && GITHUB_TOKEN=... bash install.sh nexus --mode=prod    # inside an existing fresh host
+#   bash install.sh --upgrade --host=/srv/asfram                          # an installed host: a new release, installed over
 #
-# The side comes from the host: a laravel/laravel host is a backend (the kx-<app> package), Laravel's blank React kit a
-# frontend (ko-<app>). For a host still to make, it comes from the folder's name (back*, api*: backend; front*, web*,
-# site*: frontend), else from --side. A folder that is missing or empty is made with the side's kit (asked: yes).
+# The side: a backend is a laravel/laravel host (the kx-<app> package), a frontend Laravel's blank React kit (ko-<app>),
+# a standalone host the React kit holding both (kx-<app> and ko-<app>; BACKEND_API_URL is its own APP_URL/api/v1).
+# Asked, its default read from the host (a React kit host: frontend, or standalone when it requires a kx-*), or for a
+# host still to make from the folder's name (back*, api*: backend; front*, web*, site*: frontend); --side says it. A
+# folder that is missing or empty is made with the side's kit (asked: yes), at the Laravel the estate requires.
 #
 # It knows the estate and the side, never an app. The app's package carries `scripts/install-host.sh`, which says what
 # the app is (`describe`: its title, its .env prefix, every estate package it reaches). An app whose script says
@@ -20,20 +25,21 @@
 # own steps through a small contract (--help, "The contract"; README.md).
 #
 # What it does, in order (each step said, timed and logged):
-#   1. the prerequisites: PHP 8.4.1 or newer with the estate's extensions, Composer 2 (the frontend: Node 24.11+ and
-#      npm too). On Linux what is missing is installed with apt (PHP 8.5, else 8.4, from Ubuntu or Ondřej Surý's PPA:
-#      the server scripts' logic; Composer from getcomposer.org, its checksum checked; Node 24 from NodeSource); on
-#      macOS and Windows nothing is installed: what is missing is said, with where to get it (Herd), and the run stops.
-#      Herd's PHP, Composer and nvm's newest Node are found by themselves;
-#   2. the answers: the host and its side (one that already requires rointa/* only with --rerun), the mode, the app,
-#      the old host (--from, after a Laravel upgrade), the estate's folder (dev) or the release (prod), the token
-#      (prod), the hand-off (prod, Ubuntu, root);
-#   3. the app's script: dev, `<estate>/<package>/scripts/install-host.sh`; prod, fetched from github.com/rointa at the
-#      release's tag (the token in a header, never a URL nor git's config); `--script` names another. Asked to
-#      `describe` itself, then its answers (the standard steps' questions, or its own `configure`), then the plan, and
-#      "Go on". Nothing changes before that answer;
-#   4. the host made when missing (`composer create-project` with the side's kit) and, on a dev machine with Herd, served
-#      by Herd (a parked folder already is; else `herd link`);
+#   1. the side (asked), then the prerequisites: PHP 8.4.1 or newer with the estate's extensions, Composer 2 (a
+#      frontend or standalone host: Node 24.11+ and npm too). What is missing is installed when chosen (asked: yes;
+#      --skip-prerequisites checks only): on Linux with apt (PHP 8.5, else 8.4, from Ubuntu or Ondřej Surý's PPA: the
+#      server scripts' logic; Composer from getcomposer.org, its checksum checked; Node 24 from NodeSource), on macOS
+#      and Windows PHP and Composer from php.new (Herd Lite). Herd's PHP, Composer and nvm's newest Node are found;
+#   2. the answers: the host (one that already requires rointa/* only with --rerun or --upgrade), the mode, the GitHub
+#      token (prod: asked first, checked with GitHub, before anything is fetched), the app, the old host (--from,
+#      after a Laravel upgrade), the estate's folder (dev) or the release (prod), the hand-off (prod, Ubuntu, root);
+#   3. the app's script: dev, `<estate>/<package>/scripts/install-host.sh`; prod, fetched from github.com/<org> (rointa,
+#      or --github-org) at the release's tag (the token in a header, never a URL nor git's config); `--script` names
+#      another. Asked to `describe` itself, then its answers (the standard steps' questions, or its own `configure`),
+#      the Laravel the estate requires held to the host's, then the plan, and "Go on". Nothing changes before that
+#      answer. A standalone host takes both sides' scripts, each with steps=standard;
+#   4. the host made when missing (`composer create-project` with the side's kit, at the estate's Laravel) and, on a dev
+#      machine with Herd, served by Herd (a parked folder already is; else `herd link`);
 #   5. the host's .env: with --from, the old host's .env (its APP_KEY: the encrypted columns stay readable), auth.json,
 #      public/brand, and when chosen storage/app and the SQLite database; then the app's values and --env's;
 #   6. composer.json: the estate's access (dev: one symlinked path repository `<estate>/*`, minimum-stability dev with
@@ -41,13 +47,15 @@
 #      host's auth.json, 0600, never composer.json or a URL), and with --from the old host's own packages. Each edit
 #      through `composer config`, and only what is missing: a repository already there, under any name, stays;
 #   7. the app's install: its requires, the ONE `composer update`, then its installer (with the hand-off, the
-#      resolution only: the server script runs the installer);
+#      resolution only: the server script runs the installer). Standalone: both sides' requires, the one update, the
+#      backend's installer, then the frontend's;
 #   8. prod, on Ubuntu, as root, when chosen: the hand-off to the estate's server script from the host's vendor (the
 #      release just installed), with APP_PACKAGE, APP_DIR, ROINTA_CONSTRAINT, GITHUB_TOKEN, APP_ENV_EXTRA and the app's
 #      own values (its domains...); without it, the summary gives its command;
 #   9. dev on Windows with Herd: the site's name in Windows' hosts file, which Herd writes for the sites it knows only
 #      (asked: yes; Windows asks for an administrator);
-#  10. a summary: the steps and their times, the .env values written (a secret's hidden), what to run next.
+#  10. the host's record, `.rointa-install` (its side, mode, app, release, org, estate; nothing secret), which --upgrade
+#      reads; then a summary: the steps and their times, the .env values written (a secret's hidden), what to run next.
 #
 # A failure after step 4 puts the host's composer.json, composer.lock, .env and auth.json back as they were before the
 # run (vendor/ then follows with `composer install`); the old host of --from is never written to. --dry-run prints every
@@ -59,7 +67,11 @@ set -Eeuo pipefail
 CONTRACT=1
 # This file, by its absolute path: a copy is held to the estate's installer in dev (an old copy stops).
 SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+# The estate's Composer vendor (its packages' names), and the GitHub organization holding their repositories by default.
 NAMESPACE=rointa
+DEFAULT_ORG=rointa
+# The host's record of its install, which --upgrade reads (KEY=VALUE lines; nothing secret).
+RECORD_FILE=.rointa-install
 DEV_CONSTRAINT='^0.1.5'
 PROD_CONSTRAINT='^0.1.10'
 APP_SCRIPT_PATH=scripts/install-host.sh
@@ -67,11 +79,38 @@ BACKEND_KIT=laravel/laravel
 FRONTEND_KIT=laravel/blank-react-starter-kit
 
 # ---------------------------------------------------------------------------------------------------------------------
-# The side: what a backend and a frontend host need (nothing here names an app). Set once the side is known.
+# The side: what a backend, a frontend and a standalone host need (nothing here names an app). Set once the side is
+# known. PARTS: the sides whose packages the host takes (standalone: both, the backend first); FRAMEWORK_PACKAGES: the
+# estate packages whose laravel/framework constraint the host must meet.
 # ---------------------------------------------------------------------------------------------------------------------
+part_prefix() { if [ "$1" = backend ]; then echo kx; else echo ko; fi; }
 side_settings() {
-    if [ "$SIDE" = backend ]; then
+    PARTS=$SIDE
+    if [ "$SIDE" = standalone ]; then
+        # The React kit, holding the backend's packages too: one host, one Octane, the frontend calling its own API.
+        PARTS="backend frontend"
         PREFIX=kx
+        KIT=$FRONTEND_KIT
+        KIT_ARGS=(--stability=dev)
+        KIT_FILE=resources/js/app.tsx
+        KIT_REFUSED='"laravel/fortify"[[:space:]]*:|"name"[[:space:]]*:[[:space:]]*"laravel/react-starter-kit"'
+        BASE_PACKAGE="x-assistants o-bases"
+        FRAMEWORK_PACKAGES="x-assistants o-bases"
+        # The server scripts provision one side each: no hand-off for a standalone host.
+        SERVER_SCRIPT=""
+        SERVER_REQUIRES=""
+        # One Octane serves the pages and the API they call (a page holds a worker while its API call takes another):
+        # more workers than a backend's 2.
+        SERVE="php artisan x-bases:serve --workers=8"
+        CHECK="php artisan x-bases:check && php artisan o-bases:check"
+        NEEDS_NODE=yes
+        PHP_NEEDED="ctype curl dom fileinfo iconv intl mbstring openssl pdo_sqlite simplexml tokenizer xmlwriter zip bcmath gd"
+        PHP_WANTED="gmp pdo_pgsql redis igbinary msgpack readline soap opcache imagick swoole"
+        APT_PHP="cli common mbstring xml curl zip intl gd bcmath gmp pgsql sqlite3 redis igbinary msgpack readline soap opcache
+imagick swoole"
+    elif [ "$SIDE" = backend ]; then
+        PREFIX=kx
+        FRAMEWORK_PACKAGES=x-assistants
         KIT=$BACKEND_KIT
         KIT_ARGS=()
         KIT_FILE=artisan
@@ -90,6 +129,7 @@ side_settings() {
 imagick swoole"
     else
         PREFIX=ko
+        FRAMEWORK_PACKAGES=o-bases
         KIT=$FRONTEND_KIT
         KIT_ARGS=(--stability=dev)
         KIT_FILE=resources/js/app.tsx
@@ -113,16 +153,19 @@ imagick swoole"
 # Settings: each an environment variable, each also a flag (--help). Taken out of the environment once read, so that
 # artisan, which prefers the process' variables to the .env, never sees them, nor the app's script the token.
 # ---------------------------------------------------------------------------------------------------------------------
-HOST_SIDE="${HOST_SIDE:-}"                  # backend | frontend (default: read from the host, or its folder's name)
+HOST_SIDE="${HOST_SIDE:-}"                  # backend | frontend | standalone (asked; default: the host's, or its folder's name)
 HOST_MODE="${HOST_MODE:-}"                  # dev | prod
-APP="${APP:-}"                              # the app: its name (nexus: kx-nexus / ko-nexus) or its package's
+APP="${APP:-}"                              # the app: its name (nexus: kx-nexus / ko-nexus), its package's, or <org>/<name>
+GITHUB_ORG="${GITHUB_ORG:-}"                # prod: the GitHub organization holding the estate's repositories (default: rointa)
+UPGRADE="${UPGRADE:-}"                      # yes: an installed host, a new release installed over it (its record's answers)
+INSTALL_PREREQUISITES="${INSTALL_PREREQUISITES:-}"  # yes | no: install what is missing (asked: yes); no checks only
 APP_SCRIPT="${APP_SCRIPT:-}"                # the app's install script, a path or an http(s) address (else found)
 HOST_DIR="${HOST_DIR:-}"                    # the host (default: the current folder); made when missing or empty
 CREATE_HOST="${CREATE_HOST:-}"              # yes | no: make a missing host with the side's kit (asked: yes)
 FROM_DIR="${FROM_DIR:-}"                    # the old host, after a Laravel upgrade: .env, auth.json, brand, data carried
 ESTATE_DIR="${ESTATE_DIR:-}"                # dev: the estate's folder (Repos); default: the one holding this file, or a path repository
 ROINTA_CONSTRAINT="${ROINTA_CONSTRAINT:-}"  # prod: the estate's release (^0.1.10, or a tag); dev: ^0.1.5
-GITHUB_TOKEN="${GITHUB_TOKEN:-}"            # prod: reads github.com/rointa/* (else Composer's global auth, else asked, hidden)
+GITHUB_TOKEN="${GITHUB_TOKEN:-}"            # prod: reads github.com/<org>/* (else asked, hidden: the host's or Composer's offered)
 APP_ENV_EXTRA="${APP_ENV_EXTRA:-}"          # more .env keys, KEY=VALUE separated by ';' (the server scripts' setting)
 RERUN="${RERUN:-}"                          # yes: the host already requires rointa/* and is installed over again
 CARRY_DATA="${CARRY_DATA:-}"                # --from: yes | no, storage/app and the SQLite database (asked; yes)
@@ -137,46 +180,63 @@ STOP_AFTER="${STOP_AFTER:-}"                # composer | update: stop after comp
 PREREQUISITES_ONLY="${PREREQUISITES_ONLY:-no}"
 ASSUME_YES="${ASSUME_YES:-no}"
 DRY_RUN="${DRY_RUN:-no}"
-export -n HOST_SIDE HOST_MODE APP APP_SCRIPT HOST_DIR CREATE_HOST FROM_DIR ESTATE_DIR ROINTA_CONSTRAINT GITHUB_TOKEN \
-    APP_ENV_EXTRA RERUN CARRY_DATA CARRY_PACKAGES PROVISION HOSTS_ENTRY PHP_BIN COMPOSER_BIN NODE_DIR LOG_FILE STOP_AFTER \
-    PREREQUISITES_ONLY ASSUME_YES DRY_RUN 2> /dev/null || true
+# How this file is run, for the lines that say it again: set by the artisan command (php artisan rointa:install), which
+# runs a copy of it (ROINTA_INSTALLER_SOURCE: the package's own file, for the dev estate holding it).
+INSTALLER_COMMAND="${ROINTA_INSTALLER_COMMAND:-}"
+INSTALLER_SOURCE="${ROINTA_INSTALLER_SOURCE:-}"
+export -n HOST_SIDE HOST_MODE APP GITHUB_ORG UPGRADE INSTALL_PREREQUISITES APP_SCRIPT HOST_DIR CREATE_HOST FROM_DIR ESTATE_DIR \
+    ROINTA_CONSTRAINT GITHUB_TOKEN APP_ENV_EXTRA RERUN CARRY_DATA CARRY_PACKAGES PROVISION HOSTS_ENTRY PHP_BIN COMPOSER_BIN \
+    NODE_DIR LOG_FILE STOP_AFTER PREREQUISITES_ONLY ASSUME_YES DRY_RUN ROINTA_INSTALLER_COMMAND ROINTA_INSTALLER_SOURCE 2> /dev/null || true
 
 usage() {
     cat <<EOF
-An estate app on a fresh Laravel host (rointa/installer), either side:
+An estate app on a fresh Laravel host (rointa/installer), any side:
 
   bash install.sh <app> [<host folder>] [options] [the app's options]
+  php artisan rointa:install <app> [options]     (a Laravel host requiring rointa/installer: this host)
+  php artisan rointa:upgrade [options]           (= --upgrade)
 
   <app>                    the app: nexus, ora, asfram, ngonbe... (rointa/kx-<app> on a backend, rointa/ko-<app> on a
-                           frontend; or the package's own name)
-  <host folder>            the host (default: the current folder). Missing or empty: made with the side's kit
-                           (backend: composer create-project $BACKEND_KIT; frontend: $FRONTEND_KIT --stability=dev)
+                           frontend, both on a standalone host; or the package's own name; <org>/<name>: --github-org too)
+  <host folder>            the host (default: the current folder). Missing or empty: made with the side's kit, at the
+                           estate's Laravel (backend: composer create-project $BACKEND_KIT; frontend and standalone:
+                           $FRONTEND_KIT --stability=dev)
 
   bash install.sh asfram C:/Users/me/Api/back-asfram          then   bash install.sh asfram C:/Herd/front-asfram
+  bash install.sh asfram /srv/asfram --side=standalone        (one host: the frontend calls its own API)
 
 The answers (asked when not given; --yes takes the defaults):
   --app=NAME               APP                 the app, as <app> above
   --host=PATH              HOST_DIR            the host, as <host folder> above
-  --side=backend|frontend  HOST_SIDE           the side (default: the host's kit; a host to make: back*/api* or front*/web*/site*)
+  --side=backend|frontend|standalone  HOST_SIDE  the side (asked; default: the host's kit, a React kit requiring a kx-*
+                                               being standalone; a host to make: back*/api* or front*/web*/site*)
   --create | --no-create   CREATE_HOST         a missing or empty host: made with the side's kit (asked: yes)
   --script=PATH|URL        APP_SCRIPT          the app's install script instead (else dev: <estate>/<package>/$APP_SCRIPT_PATH,
-                                               prod: fetched from github.com/$NAMESPACE/<package> at the release's tag)
-  --mode=dev|prod          HOST_MODE           dev: the estate's folders, symlinked; prod: github.com/$NAMESPACE
+                                               prod: fetched from github.com/<org>/<package> at the release's tag)
+  --mode=dev|prod          HOST_MODE           dev: the estate's folders, symlinked; prod: github.com/<org>
+  --github-org=NAME        GITHUB_ORG          prod: the organization holding the estate's repositories ($DEFAULT_ORG)
+                           GITHUB_TOKEN        prod: asked first, hidden (empty: the host's auth.json, else Composer's
+                                               global one, when there), and checked with GitHub before anything is read
   --estate=PATH            ESTATE_DIR          dev: the estate's folder (default: the one holding this installer, else a
                                                path repository the host has already)
   --constraint=C           ROINTA_CONSTRAINT   prod: the release, $PROD_CONSTRAINT or a tag (dev: $DEV_CONSTRAINT)
-                           GITHUB_TOKEN        prod: environment only (else Composer's global auth, else asked, hidden)
   --from=PATH              FROM_DIR            the old host (after a Laravel upgrade): its .env, auth.json, public/brand
                                                and packages carried into this one; it is never written to
   --carry-data | --no-carry-data  CARRY_DATA   --from: storage/app and the SQLite database too (asked: yes)
   --no-carry-packages      CARRY_PACKAGES=no   --from: the old composer.json's own packages are not required again
   --rerun                  RERUN=yes           the host already requires rointa/*: install over it again
-  --provision | --no-provision    PROVISION    prod on Ubuntu as root: hand off to the server script (asked: yes)
+  --upgrade                UPGRADE=yes         an installed host: its side, mode, app and org from its $RECORD_FILE (else
+                                               read from composer.json), the release asked again, then installed over
+  --provision | --no-provision    PROVISION    prod on Ubuntu as root: hand off to the server script (asked: yes; not
+                                               for a standalone host, nor an upgrade)
   --hosts-entry | --no-hosts-entry HOSTS_ENTRY dev on Windows with Herd: the site's name in the hosts file (asked: yes)
-  --env=KEY=VALUE (repeatable)  APP_ENV_EXTRA  any .env key, before the installer (KEY=VALUE;KEY=VALUE in the variable)
+  --env=KEY=VALUE (repeatable)  APP_ENV_EXTRA  any .env key, before the installer (KEY=VALUE;KEY=VALUE in the variable);
+                                               --set=KEY=VALUE the same (artisan takes every --env* option as its own)
 
 The run:
   --php=PATH, --composer=PATH, --node-dir=PATH PHP_BIN, COMPOSER_BIN, NODE_DIR (the frontend's Node)
+  --skip-prerequisites | --install-prerequisites  INSTALL_PREREQUISITES=no|yes: what is missing is installed (asked:
+                                               yes; Linux: apt; macOS, Windows: PHP and Composer from php.new) or only said
   --prerequisites-only                         a blank server: PHP, Composer (and Node) installed, then stop
   --stop-after=composer|update                 STOP_AFTER: stop after composer.json, or after the resolution
   --log=FILE                                   LOG_FILE
@@ -194,6 +254,9 @@ The standard steps (an app whose script says steps=standard: nexus, ora, asfram,
   frontend                 --backend=URL (BACKEND_API_URL, ending in /api/v1), --backend-env=FILE (the backend's .env,
                            for its realtime key; dev: found beside the host or in Herd's folders), --realtime-key=KEY,
                            --octane=SERVER, --herd | --no-herd, --build | --no-build
+  standalone               both sides' options but --frontend-url, --backend, --backend-env and --realtime-key: the
+                           host is both (FRONTEND_URL is APP_URL, BACKEND_API_URL APP_URL/api/v1, its own .env the
+                           backend's); --demo, --octane, --herd, --build as above
   The other side's folder is the host's name with back and front swapped (back-asfram, front-asfram; backnexus,
   frontnexus), else back-<app> / front-<app>.
 
@@ -220,6 +283,9 @@ The contract with an app's script (contract $CONTRACT; the script is executed wi
   summary shows), "next TEXT", "time SECONDS LABEL", "stopped STEP".
   Exit codes: 0 done; 1 failed (this script rolls the host back); 2 a bad option or answer; 3 not this contract or side.
 
+  A standalone host runs both sides' scripts, each of which must say steps=standard (ROINTA_SIDE is each script's own,
+  ROINTA_STANDALONE=yes).
+
 A new app: its kx-<name> and ko-<name> packages each get scripts/install-host.sh, copied from another app's (kx-ora's,
 ko-ora's): its title, its .env prefix and its packages, with steps=standard. Nothing changes here.
 EOF
@@ -228,7 +294,7 @@ EOF
 # ---------------------------------------------------------------------------------------------------------------------
 # Arguments: this script's own, two words (the app, then the host), the rest the app's (in order)
 # ---------------------------------------------------------------------------------------------------------------------
-VALUE_OPTIONS=" --mode --app --script --host --side --from --estate --constraint --env --php --composer --node-dir --log --stop-after "
+VALUE_OPTIONS=" --mode --app --script --host --side --from --estate --constraint --env --set --php --composer --node-dir --log --stop-after --github-org "
 APP_ARGS=()
 EXTRA_ARGS=""
 SHOW_HELP=no
@@ -255,7 +321,7 @@ while [ $# -gt 0 ]; do
         --from) FROM_DIR=$value ;;
         --estate) ESTATE_DIR=$value ;;
         --constraint) ROINTA_CONSTRAINT=$value ;;
-        --env) EXTRA_ARGS="${EXTRA_ARGS};${value}" ;;
+        --env | --set) EXTRA_ARGS="${EXTRA_ARGS};${value}" ;;
         --php) PHP_BIN=$value ;;
         --composer) COMPOSER_BIN=$value ;;
         --node-dir) NODE_DIR=$value ;;
@@ -266,7 +332,11 @@ while [ $# -gt 0 ]; do
         --carry-data) CARRY_DATA=yes ;;
         --no-carry-data) CARRY_DATA=no ;;
         --no-carry-packages) CARRY_PACKAGES=no ;;
+        --github-org) GITHUB_ORG=$value ;;
         --rerun) RERUN=yes ;;
+        --upgrade) UPGRADE=yes ;;
+        --skip-prerequisites) INSTALL_PREREQUISITES=no ;;
+        --install-prerequisites) INSTALL_PREREQUISITES=yes ;;
         --provision) PROVISION=yes ;;
         --no-provision) PROVISION=no ;;
         --hosts-entry) HOSTS_ENTRY=yes ;;
@@ -287,7 +357,17 @@ while [ $# -gt 0 ]; do
 done
 APP_ENV_EXTRA="${APP_ENV_EXTRA}${EXTRA_ARGS}"
 case "$STOP_AFTER" in "" | composer | update) ;; *) echo "ERROR: --stop-after=$STOP_AFTER: composer or update" >&2; exit 2 ;; esac
-case "$HOST_SIDE" in "" | backend | frontend) ;; *) echo "ERROR: --side=$HOST_SIDE: backend or frontend" >&2; exit 2 ;; esac
+case "$HOST_SIDE" in "" | backend | frontend | standalone) ;; *) echo "ERROR: --side=$HOST_SIDE: backend, frontend or standalone" >&2; exit 2 ;; esac
+case "$UPGRADE" in "" | no) UPGRADE=no ;; yes) RERUN=yes ;; *) echo "ERROR: UPGRADE=$UPGRADE: yes or no" >&2; exit 2 ;; esac
+case "$INSTALL_PREREQUISITES" in "" | yes | no) ;; *) echo "ERROR: INSTALL_PREREQUISITES=$INSTALL_PREREQUISITES: yes or no" >&2; exit 2 ;; esac
+# The app as <org>/<name>: its repositories' organization with it.
+if [[ "$APP" == */* ]]; then
+    [ -z "$GITHUB_ORG" ] || [ "$GITHUB_ORG" = "${APP%%/*}" ] || { echo "ERROR: --app=$APP and --github-org=$GITHUB_ORG name two organizations" >&2; exit 2; }
+    GITHUB_ORG=${APP%%/*}
+    APP=${APP#*/}
+fi
+ORG=${GITHUB_ORG:-$DEFAULT_ORG}
+[[ "$ORG" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || { echo "ERROR: --github-org=$ORG: a GitHub organization's name" >&2; exit 2; }
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Helpers
@@ -313,12 +393,13 @@ HOST=$(absolute "${HOST_DIR:-$PWD}")
 NAME=$(basename "$HOST")
 # A host to make: missing, or an empty folder.
 host_missing() { [ ! -e "$HOST" ] || { [ -d "$HOST" ] && [ -z "$(ls -A "$HOST" 2> /dev/null)" ]; }; }
-# The side, from the host: the React kit (or a ko-* app) is a frontend, any other Laravel host a backend; a host to
-# make, from its folder's name. Empty when neither says.
+# The side, from the host: the React kit (or a ko-* app) is a frontend, standalone when it requires a kx-* app too; any
+# other Laravel host a backend; a host to make, from its folder's name. Empty when neither says.
 detect_side() {
     local json="$HOST/composer.json"
     if [ -f "$json" ]; then
-        if [ -f "$HOST/resources/js/app.tsx" ] || grep -Eq '"(laravel/(blank-)?react-starter-kit|rointa/ko-[a-z0-9-]+)"' "$json"; then echo frontend
+        if [ -f "$HOST/resources/js/app.tsx" ] || grep -Eq '"(laravel/(blank-)?react-starter-kit|rointa/ko-[a-z0-9-]+)"' "$json"; then
+            if grep -Eq '"rointa/kx-[a-z0-9-]+"[[:space:]]*:' "$json"; then echo standalone; else echo frontend; fi
         elif [ -f "$HOST/artisan" ]; then echo backend; fi
         return 0
     fi
@@ -328,16 +409,41 @@ detect_side() {
     esac
 }
 is_url() { [[ "$1" =~ ^https?:// ]]; }
-# The estate holding this installer (dev: Repos/installer/install.sh), when it is one.
+# The estate holding this installer (dev: Repos/installer/install.sh), when it is one; run by the artisan command, the
+# package's own file (a path repository's symlink, resolved).
 estate_of_self() {
     local folder
-    folder=$(dirname "$(dirname "$SELF")")
+    folder=$(dirname "$(dirname "$(to_unix "${INSTALLER_SOURCE:-$SELF}")")")
     [ ! -f "$folder/air/composer.json" ] || printf '%s' "$folder"
 }
+# This installer, as the lines that say to run it again show it.
+installer_shown() { if [ -n "$INSTALLER_COMMAND" ]; then printf '%s' "$INSTALLER_COMMAND"; else printf 'bash %s' "$(native "$SELF")"; fi; }
+
+# The host's record (--upgrade): one value, read without running the file.
+record_get() { [ -f "$HOST/$RECORD_FILE" ] && sed -n "s/^$1=//p" "$HOST/$RECORD_FILE" | tr -d '\r' | tail -1 || true; }
+if [ "$UPGRADE" = yes ] && [ "$SHOW_HELP" != yes ]; then
+    [ -f "$HOST/artisan" ] && [ -f "$HOST/composer.json" ] || { echo "ERROR: --upgrade: $(native "$HOST") is not an installed host" >&2; exit 2; }
+    # The record's answers, else what composer.json says: the app's packages and the estate's repositories.
+    [ -n "$HOST_SIDE" ] || HOST_SIDE=$(record_get side)
+    [ -n "$HOST_MODE" ] || HOST_MODE=$(record_get mode)
+    [ -n "$GITHUB_ORG" ] || { GITHUB_ORG=$(record_get org); ORG=${GITHUB_ORG:-$ORG}; }
+    [ -n "$ESTATE_DIR" ] || ESTATE_DIR=$(record_get estate)
+    if [ -z "$APP" ] && [ -z "$APP_SCRIPT" ]; then
+        APP=$(record_get app)
+        [ -n "$APP" ] || APP=$(grep -Eo '"rointa/k[xo]-[a-z0-9-]+"[[:space:]]*:' "$HOST/composer.json" | head -1 | sed -E 's/^"rointa\/k[xo]-([a-z0-9-]+)".*/\1/' || true)
+    fi
+    if [ -z "$HOST_MODE" ]; then
+        if grep -Eq '"type"[[:space:]]*:[[:space:]]*"path"' "$HOST/composer.json"; then HOST_MODE=dev
+        elif grep -Eq '"url"[[:space:]]*:[[:space:]]*"https://github\.com/' "$HOST/composer.json"; then HOST_MODE=prod; fi
+    fi
+    [ -n "$APP$APP_SCRIPT" ] || { echo "ERROR: --upgrade: $(native "$HOST") requires no rointa/kx-* or ko-* app (--app)" >&2; exit 2; }
+fi
 
 SIDE=$HOST_SIDE
-[ -n "$SIDE" ] || SIDE=$(detect_side)
+DETECTED_SIDE=$(detect_side)
+[ -n "$SIDE" ] || [ "$UPGRADE" != yes ] || SIDE=$DETECTED_SIDE
 if [ "$SHOW_HELP" = yes ]; then
+    SIDE=${SIDE:-$DETECTED_SIDE}
     usage
     # The app's own options, when its script is on this machine and runs its own steps (prod's is fetched: --script).
     help_estate=${ESTATE_DIR:-$(estate_of_self)}
@@ -360,16 +466,16 @@ if [ "$SHOW_HELP" = yes ]; then
     fi
     exit 0
 fi
-if [ -z "$SIDE" ]; then
-    echo "ERROR: which side is $(native "$HOST")? Not a Laravel host yet, and its name says neither back* nor front*: pass --side=backend or --side=frontend" >&2
-    exit 2
-fi
-side_settings
-# The app's package by the naming rule: <name> is $PREFIX-<name>; a package's own name is kept.
+# The app's package for a prefix (kx, ko) by the naming rule: <name> is <prefix>-<name>; a package's own name is kept
+# (on a standalone host either side's package names the app).
 app_package() {
-    case "$1" in "") ;; "$PREFIX"-*) printf '%s' "$1" ;; kx-* | ko-*) return 1 ;; *) printf '%s-%s' "$PREFIX" "$1" ;; esac
+    case "$1" in
+        "") ;;
+        "$2"-*) printf '%s' "$1" ;;
+        kx-* | ko-*) [ "$SIDE" = standalone ] || return 1; printf '%s-%s' "$2" "${1#k[xo]-}" ;;
+        *) printf '%s-%s' "$2" "$1" ;;
+    esac
 }
-
 
 STAMP=$(date +%Y%m%d-%H%M%S)
 START=$SECONDS
@@ -379,16 +485,16 @@ if [ "$(id -u 2> /dev/null || echo 1)" -eq 0 ]; then IS_ROOT=yes; else IS_ROOT=n
 
 if [ -z "$LOG_FILE" ]; then
     if [ "$OS" = linux ] && [ "$IS_ROOT" = yes ] && [ "$DRY_RUN" != yes ]; then
-        LOG_FILE=/var/log/rointa-install-$SIDE.log
+        LOG_FILE=/var/log/rointa-install-${SIDE:-host}.log
     else
-        LOG_FILE="${TMPDIR:-/tmp}/rointa-install-$SIDE-${STAMP}.log"
+        LOG_FILE="${TMPDIR:-/tmp}/rointa-install-${SIDE:-host}-${STAMP}.log"
     fi
 fi
 mkdir -p "$(dirname "$LOG_FILE")"
 exec > >(tee -a "$LOG_FILE") 2>&1
 printf '\n# %s %s (%s)\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$0" "$SIDE" >> "$LOG_FILE"
 # The run's own files: the app's script when fetched, its state and report, Composer's launcher, the host's snapshot.
-WORK=$(mktemp -d "${TMPDIR:-/tmp}/rointa-install-$SIDE-XXXXXX")
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/rointa-install-XXXXXX")
 chmod 700 "$WORK"
 
 STEP="starting"
@@ -546,6 +652,8 @@ php_candidates() {
         printf '%s\n' "$HOME/Library/Application Support/Herd/bin/php85" "$HOME/Library/Application Support/Herd/bin/php84"
     fi
     command -v php 2> /dev/null || true
+    # php.new's (Herd Lite), installed by this run or before: not on this shell's PATH until a new terminal.
+    [ "$OS" = linux ] || printf '%s\n' "$HOME/.config/herd-lite/bin/php.exe" "$HOME/.config/herd-lite/bin/php"
 }
 find_php() {
     local candidate
@@ -568,6 +676,7 @@ composer_candidates() {
     [ "$OS" != windows ] || echo "$HOME/.config/herd/bin/composer.phar"
     [ "$OS" != mac ] || echo "$HOME/Library/Application Support/Herd/bin/composer.phar"
     command -v composer 2> /dev/null || true
+    [ "$OS" = linux ] || printf '%s\n' "$HOME/.config/herd-lite/bin/composer.phar" "$HOME/.config/herd-lite/bin/composer"
 }
 # Composer, run with $PHP: a phar (or a command with composer.phar beside it, as Herd and Composer's Windows setup ship
 # it) as `$PHP composer.phar`, so the PHP chosen is the one that runs it and no .bat shim mangles an argument.
@@ -639,12 +748,34 @@ linux_composer() {
 }
 how_to_get() {
     if [ "$OS" = windows ]; then
-        note "Herd for Windows (https://herd.laravel.com/windows) ships PHP 8.4 and 8.5, Composer and Node (nvm): install it,"
-        note "or point this script at them: --php=C:/Users/<you>/.config/herd/bin/php85/php.exe --composer=.../composer.phar"
+        note "php.new (https://php.new) installs PHP 8.5 and Composer (Herd Lite); Herd for Windows (https://herd.laravel.com/windows)"
+        note "ships PHP 8.4 and 8.5, Composer and Node (nvm). Or point this script at them: --php=<php.exe> --composer=<composer.phar>"
     else
-        note "Herd for macOS (https://herd.laravel.com) ships PHP 8.4 and 8.5, Composer and Node (nvm); or Homebrew:"
-        note "brew install php composer (and pecl install redis igbinary imagick for the extensions brew lacks)"
+        note "php.new (https://php.new) installs PHP 8.5 and Composer (Herd Lite); Herd for macOS (https://herd.laravel.com) ships"
+        note "PHP 8.4 and 8.5, Composer and Node (nvm); or Homebrew: brew install php composer (and pecl for the extensions it lacks)"
     fi
+}
+# What is missing, installed when chosen: asked once (yes), INSTALL_PREREQUISITES (--skip-prerequisites: never, what is
+# missing is said and the run goes on while it can).
+may_install() {
+    [ -n "$INSTALL_PREREQUISITES" ] || ask_yes_no INSTALL_PREREQUISITES "Missing: $1. Install what is missing" yes
+    [ "$INSTALL_PREREQUISITES" = yes ]
+}
+# macOS and Windows: PHP 8.5 and Composer from php.new (Herd Lite, in ~/.config/herd-lite/bin), as Laravel documents it.
+php_new() {
+    note "PHP 8.5 and Composer from php.new (Herd Lite: ~/.config/herd-lite/bin; a new terminal has them on its PATH)"
+    if [ "$OS" = windows ]; then
+        say_command powershell.exe "iex ((New-Object System.Net.WebClient).DownloadString('https://php.new/install/windows/8.5'))"
+        [ "$DRY_RUN" = yes ] && return 0
+        MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command \
+            "[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072; iex ((New-Object System.Net.WebClient).DownloadString('https://php.new/install/windows/8.5'))" \
+            || warn "php.new's installer failed (its lines above)"
+    else
+        say_command /bin/bash -c '"$(curl -fsSL https://php.new/install/mac/8.5)"'
+        [ "$DRY_RUN" = yes ] && return 0
+        /bin/bash -c "$(curl -fsSL https://php.new/install/mac/8.5)" || warn "php.new's installer failed (its lines above)"
+    fi
+    LAST_SHOWN=""
 }
 
 prerequisites() {
@@ -652,15 +783,22 @@ prerequisites() {
     step "Prerequisites: PHP 8.4.1+ and its extensions, Composer"
     if [ "$OS" = linux ]; then
         for tool in curl unzip git; do command -v "$tool" > /dev/null 2>&1 || tools+=("$tool"); done
-        [ ${#tools[@]} -eq 0 ] || { linux_only "${tools[*]}"; apt_install ca-certificates "${tools[@]}"; }
+        if [ ${#tools[@]} -gt 0 ]; then
+            if may_install "${tools[*]}"; then linux_only "${tools[*]}"; apt_install ca-certificates "${tools[@]}"
+            else warn "${tools[*]} missing: Composer and GitHub's releases need them"; fi
+        fi
     fi
     if ! find_php; then
-        if [ "$OS" = linux ]; then
+        if [ "$OS" = linux ] && may_install "PHP 8.4.1 or newer (apt)"; then
             linux_php
+        elif [ "$OS" != linux ] && may_install "PHP 8.4.1 or newer, Composer (php.new)"; then
+            php_new
+            [ "$DRY_RUN" = yes ] && { PHP="$HOME/.config/herd-lite/bin/php"; note "PHP: to be installed"; COMPOSER_CMD=(composer); return 0; }
+            find_php || { how_to_get; die "PHP 8.4.1 or newer is still missing after php.new"; }
         else
-            warn "no PHP 8.4.1 or newer (on the PATH, or Herd's)"
+            warn "no PHP 8.4.1 or newer (on the PATH, Herd's, php.new's)"
             how_to_get
-            die "PHP is missing"
+            die "PHP is missing: nothing runs without it"
         fi
     fi
     [ "$DRY_RUN" = yes ] && [ ! -x "$PHP" ] && { note "PHP: $PHP (to be installed)"; COMPOSER_CMD=(composer); return 0; }
@@ -673,7 +811,7 @@ prerequisites() {
     # shellcheck disable=SC2086
     [ "$OS" != windows ] || wanted=$(printf '%s\n' $wanted | grep -v -x -e swoole | tr '\n' ' ' || true)
     wanted=${wanted% }
-    if [ -n "$needed$wanted" ] && [ "$OS" = linux ]; then
+    if [ -n "$needed$wanted" ] && [ "$OS" = linux ] && may_install "PHP's extensions ($(echo $needed $wanted))"; then
         local version packages=() module
         version=$("$PHP" -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')
         linux_only "PHP's extensions ($needed $wanted)"
@@ -696,10 +834,17 @@ prerequisites() {
     if [ -n "$needed" ]; then
         warn "PHP lacks ${needed// /, }: the install needs them"
         [ "$OS" = linux ] || how_to_get
-        die "PHP's extensions are missing: ${needed}"
+        # Skipped by choice: the run goes on, and Composer's platform check says what fails.
+        [ "$INSTALL_PREREQUISITES" = no ] || die "PHP's extensions are missing: ${needed}"
+        warn "the prerequisites were skipped: the install goes on without them"
     fi
     if ! find_composer; then
-        if [ "$OS" = linux ]; then linux_composer; else warn "no Composer"; how_to_get; die "Composer is missing"; fi
+        if [ "$OS" = linux ] && may_install "Composer (getcomposer.org)"; then linux_composer
+        elif [ "$OS" != linux ] && may_install "Composer (php.new)"; then
+            php_new
+            [ "$DRY_RUN" = yes ] && COMPOSER_CMD=(composer)
+            [ "$DRY_RUN" = yes ] || find_composer || { how_to_get; die "Composer is still missing after php.new"; }
+        else warn "no Composer"; how_to_get; die "Composer is missing: nothing installs without it"; fi
     fi
     [ "$DRY_RUN" = yes ] && [ ${#COMPOSER_CMD[@]} -eq 0 ] && COMPOSER_CMD=(composer)
     note "$("${COMPOSER_CMD[@]}" --version --no-ansi 2> /dev/null | head -1 || echo Composer)"
@@ -767,7 +912,7 @@ node_prerequisites() {
         [ -z "$version" ] || note "Node $version ($candidate): older than 24.11"
     done < <(node_candidates)
     if [ -z "$NODE" ]; then
-        if [ "$OS" = linux ]; then
+        if [ "$OS" = linux ] && may_install "Node 24.11 or newer (NodeSource)"; then
             linux_only "Node 24"
             note "Node 24 from NodeSource"
             if [ "$DRY_RUN" = yes ]; then say_command curl -fsSL https://deb.nodesource.com/setup_24.x '|' $SUDO bash -
@@ -783,7 +928,10 @@ node_prerequisites() {
             else
                 note "Herd's nvm (Herd > Settings > Node), or nvm install 24, or brew install node; or --node-dir=<a folder holding node>"
             fi
-            die "Node 24.11 or newer is missing"
+            # Skipped by choice: the run goes on (the frontend's npm steps need it).
+            [ "$INSTALL_PREREQUISITES" = no ] || die "Node 24.11 or newer is missing"
+            warn "the prerequisites were skipped: the frontend's npm steps fail without Node"
+            return 0
         fi
     fi
     PATH="$(dirname "$NODE"):$PATH"
@@ -821,16 +969,31 @@ PLATFORM_FLAGS=()
 [ "$OS" != windows ] || PLATFORM_FLAGS=(--ignore-platform-req=ext-pcntl --ignore-platform-req=ext-posix)
 
 # ---------------------------------------------------------------------------------------------------------------------
-# A blank server: the prerequisites alone, so that the fresh host can be made
+# The side (asked), then the prerequisites (a blank server: those alone, so that the fresh host can be made)
 # ---------------------------------------------------------------------------------------------------------------------
-printf '\033[1mThe estate'"'"'s %s installer (rointa/installer)%s\033[0m\n' "$SIDE" "$([ "$DRY_RUN" = yes ] && echo ': dry run, nothing changes')"
+printf '\033[1mThe estate'"'"'s installer (rointa/installer)%s\033[0m\n' "$([ "$DRY_RUN" = yes ] && echo ': dry run, nothing changes')"
 note "log: $(native "$LOG_FILE")"
+step "The side"
+if [ -z "$SIDE" ] && [ "$DETECTED_SIDE" = backend ] && ! host_missing; then
+    # A laravel/laravel host is a backend: the frontend and a standalone host are the React kit.
+    SIDE=backend
+    note "side: backend ($(native "$HOST") is a laravel/laravel host)"
+else
+    ask SIDE "The side: backend (the API), frontend (the React site) or standalone (both in one host)" "$DETECTED_SIDE" --side
+fi
+case "$SIDE" in backend | frontend | standalone) ;; *) bad "--side=$SIDE: backend, frontend or standalone" ;; esac
+if [ "$SIDE" = backend ] && ! host_missing && [ -n "$DETECTED_SIDE" ] && [ "$DETECTED_SIDE" != backend ]; then
+    bad "$(native "$HOST") is the React kit: a frontend or standalone host (a backend is $BACKEND_KIT)"
+fi
+side_settings
+note "packages: $(for part in $PARTS; do printf '%s-<app> ' "$(part_prefix "$part")"; done)($SIDE)"
+
+prerequisites
+[ "$NEEDS_NODE" != yes ] || node_prerequisites
 if [ "$PREREQUISITES_ONLY" = yes ]; then
-    prerequisites
-    [ "$NEEDS_NODE" != yes ] || node_prerequisites
     step "Next"
     note "then the app, its host made by the installer:"
-    note "  bash $(native "$SELF") <app> <folder>"
+    note "  $(installer_shown) <app> <folder>"
     rm -rf "$WORK"
     exit 0
 fi
@@ -844,6 +1007,7 @@ read_env_extra
 # The host: a fresh Laravel host of the side's kit, or a folder to make it in (after "Go on").
 CREATE=no
 if host_missing; then
+    [ "$UPGRADE" != yes ] || bad "--upgrade: $(native "$HOST") holds no host"
     [ ! -e "$HOST" ] || [ -d "$HOST" ] || bad "$(native "$HOST") is a file, not a folder"
     ask_yes_no CREATE_HOST "$(native "$HOST") holds no host: make a fresh $SIDE host there ($KIT)" yes
     [ "$CREATE_HOST" = yes ] || bad "no host in $(native "$HOST"): make it with ${KIT_CREATE}, or run again with --create"
@@ -860,29 +1024,103 @@ else
     note "host: $(native "$HOST") ($SIDE)"
 fi
 
-# Read before PHP is known: grep is enough for "requires rointa/*" and a path repository's address.
+# Read before PHP is known: grep is enough for "requires rointa/*" and a path repository's address. The installer's
+# own package (php artisan rointa:install) is not the estate's.
 ESTATE_REQUIRED=""
-[ "$CREATE" = yes ] || ESTATE_REQUIRED=$(grep -o '"rointa/[a-z0-9-]*"[[:space:]]*:' "$HOST/composer.json" | head -3 | tr -d '":' | tr -s ' \n' ' ' || true)
+[ "$CREATE" = yes ] || ESTATE_REQUIRED=$({ grep -o '"rointa/[a-z0-9-]*"[[:space:]]*:' "$HOST/composer.json" || true; } | grep -v '"rointa/installer"' | head -3 | tr -d '":' | tr -s ' \n' ' ' || true)
 if [ -n "$ESTATE_REQUIRED" ]; then
-    ask_yes_no RERUN "The host already requires ${ESTATE_REQUIRED% }: install over it again" no
-    [ "$RERUN" = yes ] || bad "the host already requires rointa/* and is left as it is (--rerun to install over it; a Laravel upgrade: a fresh host and --from=<this one>)"
+    if [ "$UPGRADE" = yes ]; then
+        note "upgrade: the host requires ${ESTATE_REQUIRED% }: installed over, at the release chosen"
+    else
+        ask_yes_no RERUN "The host already requires ${ESTATE_REQUIRED% }: install over it again" no
+        [ "$RERUN" = yes ] || bad "the host already requires rointa/* and is left as it is (--upgrade for a new release, --rerun to install over it; a Laravel upgrade: a fresh host and --from=<this one>)"
+    fi
 else
+    [ "$UPGRADE" != yes ] || bad "--upgrade: the host requires no rointa/* package yet (install it first)"
     RERUN=no
 fi
+[ "$UPGRADE" != yes ] || [ -z "$FROM_DIR" ] || bad "--upgrade installs over this host; --from is for a fresh host after a Laravel upgrade"
 
 DEFAULT_MODE=dev
 [ "$OS" != linux ] || [ "$IS_ROOT" != yes ] || DEFAULT_MODE=prod
-ask HOST_MODE "Mode: dev (the estate's folders, symlinked) or prod (github.com/$NAMESPACE)" "$DEFAULT_MODE" --mode
+ask HOST_MODE "Mode: dev (the estate's folders, symlinked) or prod (github.com/$ORG)" "$DEFAULT_MODE" --mode
 case "$HOST_MODE" in dev | prod) ;; *) bad "--mode=$HOST_MODE: dev or prod" ;; esac
 
+# The token (prod), asked before anything is read with it, never shown: GITHUB_TOKEN, else asked (hidden; empty takes
+# the one this host's auth.json holds, else the old host's, else Composer's global one), then checked with GitHub.
+TOKEN_SOURCE=""
+# auth.json's GitHub token (empty when none).
+auth_token() {
+    [ -f "$1" ] || return 0
+    # shellcheck disable=SC2016
+    php_code "$(native "$1")" <<< '<?php $j = json_decode((string) file_get_contents($argv[1]), true); $t = $j["github-oauth"]["github.com"] ?? null; echo is_string($t) ? $t : "";' 2> /dev/null || true
+}
+# GitHub's answer to the token: 200 taken, 401 refused; anything else (no network) said, and the run goes on.
+github_check() {
+    local code
+    code=$(printf 'Authorization: token %s\n' "$GITHUB_TOKEN" | curl -sS -o /dev/null -w '%{http_code}' -H @- https://api.github.com/rate_limit 2> /dev/null || true)
+    case "$code" in
+        200) note "token: accepted by GitHub ($TOKEN_LABEL)" ;;
+        401) bad "the GitHub token ($TOKEN_LABEL) is refused by GitHub (bad credentials): one with read access to github.com/$ORG/*" ;;
+        *) warn "GitHub did not answer (${code:-no network}): the token ($TOKEN_LABEL) is not checked" ;;
+    esac
+}
+if [ "$HOST_MODE" = prod ]; then
+    TOKEN_LABEL=""
+    if [ -n "$GITHUB_TOKEN" ]; then
+        TOKEN_SOURCE=env
+        TOKEN_LABEL="GITHUB_TOKEN"
+    else
+        OFFERED="" OFFERED_SOURCE="" OFFERED_LABEL=""
+        if [ "$CREATE" != yes ]; then OFFERED=$(auth_token "$HOST/auth.json"); OFFERED_SOURCE=host OFFERED_LABEL="the host's auth.json"; fi
+        if [ -z "$OFFERED" ] && [ -n "$FROM_DIR" ]; then OFFERED=$(auth_token "$(absolute "$FROM_DIR")/auth.json"); OFFERED_SOURCE=from OFFERED_LABEL="the old host's auth.json"; fi
+        if [ -z "$OFFERED" ] && [ ${#COMPOSER_CMD[@]} -gt 0 ]; then
+            OFFERED=$("${COMPOSER_CMD[@]}" config --global github-oauth.github.com 2> /dev/null || true)
+            OFFERED_SOURCE=global OFFERED_LABEL="Composer's global auth"
+        fi
+        [ -n "$OFFERED" ] || OFFERED_LABEL=""
+        if [ "$TTY" = yes ]; then
+            read -r -s -u 3 -p "  ? GitHub token, read access to github.com/$ORG/* (hidden${OFFERED_LABEL:+; empty: the one in $OFFERED_LABEL}): " GITHUB_TOKEN || true
+            echo
+        fi
+        if [ -n "$GITHUB_TOKEN" ]; then
+            TOKEN_SOURCE=asked
+            TOKEN_LABEL="given"
+        elif [ -n "$OFFERED" ]; then
+            GITHUB_TOKEN=$OFFERED
+            TOKEN_SOURCE=$OFFERED_SOURCE
+            TOKEN_LABEL=$OFFERED_LABEL
+        fi
+    fi
+    if [ -n "$GITHUB_TOKEN" ]; then
+        github_check
+    elif [ "$DRY_RUN" = yes ]; then
+        warn "no GitHub token: the real run needs one"
+    else
+        bad "no GitHub token (GITHUB_TOKEN, or the question; none in the host's or Composer's auth): Composer cannot read github.com/$ORG/*"
+    fi
+fi
+
 if [ -z "$APP_SCRIPT" ]; then
-    ask APP "The app (its name: <name> for rointa/$PREFIX-<name>; or --script=<its install script>)" "" --app
+    if [ "$SIDE" = standalone ]; then
+        ask APP "The app (its name: <name> for rointa/kx-<name> and rointa/ko-<name>)" "" --app
+    else
+        ask APP "The app (its name: <name> for rointa/$PREFIX-<name>; or --script=<its install script>)" "" --app
+    fi
+elif [ "$SIDE" = standalone ]; then
+    bad "--script names one side's script: a standalone host takes both sides' (the estate's, or the release's), each with steps=standard"
 fi
-PACKAGE=""
+# The app's package for each part (standalone: the backend's, then the frontend's); PACKAGE: the host's own (the first).
+PART_PACKAGES=()
 if [ -n "$APP" ]; then
-    PACKAGE=$(app_package "$APP") || bad "--app=$APP: $(native "$HOST") is a $SIDE host, whose packages are $PREFIX-<name> (give the app's name alone: ${APP#k[xo]-})"
-    [[ "$PACKAGE" =~ ^$PREFIX-[a-z0-9]+(-[a-z0-9]+)*$ ]] || bad "--app=$APP: a name of letters, digits and '-'"
+    for part in $PARTS; do
+        prefix=$(part_prefix "$part")
+        package=$(app_package "$APP" "$prefix") || bad "--app=$APP: $(native "$HOST") is a $SIDE host, whose packages are $PREFIX-<name> (give the app's name alone: ${APP#k[xo]-})"
+        [[ "$package" =~ ^$prefix-[a-z0-9]+(-[a-z0-9]+)*$ ]] || bad "--app=$APP: a name of letters, digits and '-'"
+        PART_PACKAGES+=("$package")
+    done
 fi
+PACKAGE=${PART_PACKAGES[0]:-}
 
 FROM=""
 if [ -n "$FROM_DIR" ]; then
@@ -920,12 +1158,17 @@ if [ "$HOST_MODE" = dev ]; then
     ROINTA_CONSTRAINT=${ROINTA_CONSTRAINT:-$DEV_CONSTRAINT}
     note "constraint: $ROINTA_CONSTRAINT (dev-main, aliased 0.1.x-dev)"
 else
-    ask ROINTA_CONSTRAINT "The estate's release (a constraint, or a release's tag)" "$PROD_CONSTRAINT" --constraint
+    # An upgrade offers the release it was installed at (a range takes the newest it allows).
+    DEFAULT_CONSTRAINT=$PROD_CONSTRAINT
+    [ "$UPGRADE" != yes ] || DEFAULT_CONSTRAINT=$(record_get constraint)
+    ask ROINTA_CONSTRAINT "The estate's release (a constraint, or a release's tag)" "${DEFAULT_CONSTRAINT:-$PROD_CONSTRAINT}" --constraint
 fi
 
 HANDOFF=no
 if [ "$HOST_MODE" = prod ] && [ "$OS" = linux ] && grep -q '^ID=ubuntu' /etc/os-release 2> /dev/null; then
-    if [ "$IS_ROOT" = yes ]; then
+    if [ -z "$SERVER_SCRIPT" ] || [ "$UPGRADE" = yes ]; then
+        [ "$PROVISION" != yes ] || bad "--provision: $([ -z "$SERVER_SCRIPT" ] && echo "the server scripts provision a backend or a frontend, not a standalone host" || echo "an upgrade installs over a provisioned host (its server's rointa-deploy is the other way)")"
+    elif [ "$IS_ROOT" = yes ]; then
         ask_yes_no PROVISION "Then provision this server with the estate's $SIDE server script (nginx, Redis, certificate, service...)" yes
         HANDOFF=$PROVISION
     elif [ "$PROVISION" = yes ]; then
@@ -933,35 +1176,6 @@ if [ "$HOST_MODE" = prod ] && [ "$OS" = linux ] && grep -q '^ID=ubuntu' /etc/os-
     fi
 fi
 [ "$HANDOFF" != yes ] || [ -z "$STOP_AFTER" ] || HANDOFF=no
-
-# The token (prod), never shown: GITHUB_TOKEN, else Composer's global auth (read after the prerequisites), else asked.
-TOKEN_SOURCE=""
-if [ "$HOST_MODE" = prod ]; then
-    if [ -n "$GITHUB_TOKEN" ]; then
-        TOKEN_SOURCE="env"
-    elif [ "$TTY" = yes ]; then
-        read -r -s -u 3 -p "  ? GITHUB_TOKEN (read-only over github.com/$NAMESPACE; empty: Composer's global auth): " GITHUB_TOKEN || true
-        echo
-        [ -z "$GITHUB_TOKEN" ] || TOKEN_SOURCE=asked
-    fi
-fi
-
-# ---------------------------------------------------------------------------------------------------------------------
-# The prerequisites
-# ---------------------------------------------------------------------------------------------------------------------
-prerequisites
-[ "$NEEDS_NODE" != yes ] || node_prerequisites
-
-if [ "$HOST_MODE" = prod ] && [ -z "$TOKEN_SOURCE" ]; then
-    GITHUB_TOKEN=$("${COMPOSER_CMD[@]}" config --global github-oauth.github.com 2> /dev/null || true)
-    if [ -n "$GITHUB_TOKEN" ]; then
-        TOKEN_SOURCE=global
-    elif [ "$DRY_RUN" = yes ]; then
-        warn "no GITHUB_TOKEN: the real run needs one"
-    else
-        die "no GITHUB_TOKEN (and none in Composer's global auth): Composer cannot read github.com/$NAMESPACE/*"
-    fi
-fi
 
 # ---------------------------------------------------------------------------------------------------------------------
 step "The app's script"
@@ -981,9 +1195,9 @@ github_tags() {
     [ -z "$GITHUB_TOKEN" ] || basic=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
     if [ -n "$basic" ]; then
         GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
-            GIT_CONFIG_VALUE_0="Authorization: Basic $basic" git ls-remote --tags --refs "https://github.com/$NAMESPACE/$1.git"
+            GIT_CONFIG_VALUE_0="Authorization: Basic $basic" git ls-remote --tags --refs "https://github.com/$ORG/$1.git"
     else
-        GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "https://github.com/$NAMESPACE/$1.git"
+        GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "https://github.com/$ORG/$1.git"
     fi
 }
 # The release's tag for a constraint: a tag named as given, else the highest tag the constraint takes (^ ~ * x >= <
@@ -1059,6 +1273,11 @@ APP=${ROINTA_PACKAGE:-}
 TITLE=${ROINTA_APP_TITLE:-$APP}
 ENV_PREFIX=${ROINTA_APP_ENV:-}
 SHORT=${APP#kx-}
+# A standalone host (ROINTA_STANDALONE=yes): this side's part of one host holding both; FRONTEND_URL is APP_URL.
+STANDALONE=${ROINTA_STANDALONE:-no}
+# The install's phases (a standalone host runs them across both sides' scripts: both requires, the one update, then
+# each side's installers), all three by default.
+phase() { [[ " ${ROINTA_PHASES:-require update installers} " == *" $1 "* ]]; }
 
 COMMAND=${1:-}
 [ $# -eq 0 ] || shift
@@ -1165,6 +1384,9 @@ if [ "$COMMAND" = configure ]; then
             --no-testing) TESTING_MODE=no ;;
             --demo) DEMO=yes ;;
             --skip-estate) SKIP_ESTATE=yes ;;
+            # A standalone host: the frontend's options are its script's.
+            --backend | --backend-env | --realtime-key | --octane | --herd | --no-herd | --build | --no-build)
+                [ "$STANDALONE" = yes ] || bad "unknown option $arg (install.sh --help: the standard backend's options)" ;;
             *) bad "unknown option $arg (install.sh --help: the standard backend's options)" ;;
         esac
     done
@@ -1172,17 +1394,27 @@ if [ "$COMMAND" = configure ]; then
     DEFAULT_URL=$(env_get "$ROINTA_DEFAULTS_ENV" APP_URL)
     [[ "$DEFAULT_URL" != *localhost* && "$DEFAULT_URL" != *127.0.0.1* ]] || DEFAULT_URL=""
     [ -n "$DEFAULT_URL" ] || [ "$ROINTA_MODE" != dev ] || DEFAULT_URL="http://$(printf '%s' "$ROINTA_NAME" | tr '[:upper:]' '[:lower:]').test"
-    ask APP_URL "This API's address (APP_URL)" "$DEFAULT_URL" --url
-    DEFAULT_FRONTEND=$(env_get "$ROINTA_DEFAULTS_ENV" FRONTEND_URL)
-    [[ "$DEFAULT_FRONTEND" != *localhost* && "$DEFAULT_FRONTEND" != *127.0.0.1* ]] || DEFAULT_FRONTEND=""
-    [ -n "$DEFAULT_FRONTEND" ] || [ "$ROINTA_MODE" != dev ] || DEFAULT_FRONTEND="http://$(partner_name | tr '[:upper:]' '[:lower:]').test"
-    ask FRONTEND_URL "The frontend's address (FRONTEND_URL)" "$DEFAULT_FRONTEND" --frontend-url
+    if [ "$STANDALONE" = yes ]; then
+        # One host: the site and its API at one address.
+        [ -z "$FRONTEND_URL" ] || bad "--frontend-url: a standalone host is its own frontend (--url only)"
+        ask APP_URL "This host's address (APP_URL: the site, and its API at /api/v1)" "$DEFAULT_URL" --url
+        FRONTEND_URL=${APP_URL%/}
+    else
+        ask APP_URL "This API's address (APP_URL)" "$DEFAULT_URL" --url
+        DEFAULT_FRONTEND=$(env_get "$ROINTA_DEFAULTS_ENV" FRONTEND_URL)
+        [[ "$DEFAULT_FRONTEND" != *localhost* && "$DEFAULT_FRONTEND" != *127.0.0.1* ]] || DEFAULT_FRONTEND=""
+        [ -n "$DEFAULT_FRONTEND" ] || [ "$ROINTA_MODE" != dev ] || DEFAULT_FRONTEND="http://$(partner_name | tr '[:upper:]' '[:lower:]').test"
+        ask FRONTEND_URL "The frontend's address (FRONTEND_URL)" "$DEFAULT_FRONTEND" --frontend-url
+    fi
     APP_URL=${APP_URL%/}
     FRONTEND_URL=${FRONTEND_URL%/}
     valid_url "$APP_URL" || bad "APP_URL=$APP_URL: an http(s) address"
     valid_url "$FRONTEND_URL" || bad "FRONTEND_URL=$FRONTEND_URL: an http(s) address"
     if [ "$ROINTA_MODE" = dev ]; then
-        ask_yes_no TESTING_MODE "Testing mode (providers without live keys faked; the doctor warns instead of failing)" yes
+        # Installed over (--rerun, --upgrade): the host's own choice is the default.
+        DEFAULT_TESTING=yes
+        case "$(env_get "$ROINTA_DEFAULTS_ENV" X_TESTING_MODE)" in false | 0) DEFAULT_TESTING=no ;; esac
+        ask_yes_no TESTING_MODE "Testing mode (providers without live keys faked; the doctor warns instead of failing)" "$DEFAULT_TESTING"
     else
         [ "$TESTING_MODE" != yes ] || bad "--testing is for dev hosts (refused in production)"
         TESTING_MODE=no
@@ -1204,12 +1436,13 @@ if [ "$COMMAND" = configure ]; then
     report "handoff APP_NAME=${TITLE_GIVEN:-$TITLE}"
     report "show ${ENV_PREFIX}_"
     report "plan APP_URL:   $APP_URL"
-    report "plan FRONTEND:  $FRONTEND_URL"
+    [ "$STANDALONE" = yes ] || report "plan FRONTEND:  $FRONTEND_URL"
     [ "$ROINTA_HANDOFF" = yes ] || report "plan installer: php artisan $APP:install ${INSTALL_ARGS[*]}"
     report "next php artisan $APP:doctor   (the app's own checks)"
-    if [ "$ROINTA_MODE" = dev ]; then
+    if [ "$STANDALONE" = yes ]; then :
+    elif [ "$ROINTA_MODE" = dev ]; then
         [ -n "${ROINTA_HERD:-}" ] || report "next no Herd: a proxy to Octane's port (OCTANE_PORT), or the API at http://127.0.0.1:<OCTANE_PORT>/api/v1"
-        report "next then the frontend: bash ${ROINTA_INSTALLER:-install.sh} $SHORT <its folder>/$(partner_name)"
+        report "next then the frontend: ${ROINTA_INSTALLER_SHOWN:-bash install.sh} $SHORT <its folder>/$(partner_name)"
     else
         report "next then the frontend, on its server: bash install.sh $SHORT --mode=prod --url=$FRONTEND_URL --backend=$APP_URL/api/v1"
     fi
@@ -1223,23 +1456,29 @@ fi
 # shellcheck disable=SC1090
 . "$ROINTA_STATE"
 
-step "composer.json: rointa/$APP"
-composer require --no-update "rointa/$APP:$ROINTA_CONSTRAINT"
-if [ "$ROINTA_STOP_AFTER" = composer ]; then report "stopped composer"; exit 0; fi
+if phase require; then
+    step "composer.json: rointa/$APP"
+    composer require --no-update "rointa/$APP:$ROINTA_CONSTRAINT"
+    if [ "$ROINTA_STOP_AFTER" = composer ]; then report "stopped composer"; exit 0; fi
+fi
 
-step "composer update: the one resolution"
-# shellcheck disable=SC2086
-composer update $ROINTA_UPDATE_ARGS
-# The update runs without the host's scripts (ROINTA_UPDATE_ARGS): the dump runs package:discover.
-# shellcheck disable=SC2086
-composer dump-autoload ${ROINTA_DUMP_ARGS:-}
-if [ "$ROINTA_STOP_AFTER" = update ]; then report "stopped update"; exit 0; fi
+if phase update; then
+    step "composer update: the one resolution"
+    # shellcheck disable=SC2086
+    composer update $ROINTA_UPDATE_ARGS
+    # The update runs without the host's scripts (ROINTA_UPDATE_ARGS): the dump runs package:discover.
+    # shellcheck disable=SC2086
+    composer dump-autoload ${ROINTA_DUMP_ARGS:-}
+    if [ "$ROINTA_STOP_AFTER" = update ]; then report "stopped update"; exit 0; fi
+fi
 # The hand-off: the server script runs the installer.
 [ "$ROINTA_HANDOFF" != yes ] || exit 0
 
-step "The app: php artisan $APP:install"
-installer_args
-run "$ROINTA_PHP" artisan "$APP:install" "${INSTALL_ARGS[@]}"
+if phase installers; then
+    step "The app: php artisan $APP:install"
+    installer_args
+    run "$ROINTA_PHP" artisan "$APP:install" "${INSTALL_ARGS[@]}"
+fi
 STANDARD_BACKEND
 }
 standard_frontend() {
@@ -1257,6 +1496,11 @@ APP=${ROINTA_PACKAGE:-}
 TITLE=${ROINTA_APP_TITLE:-$APP}
 ENV_PREFIX=${ROINTA_APP_ENV:-}
 SHORT=${APP#ko-}
+# A standalone host (ROINTA_STANDALONE=yes): this side's part of one host holding both; the backend is the host itself.
+STANDALONE=${ROINTA_STANDALONE:-no}
+# The install's phases (a standalone host runs them across both sides' scripts: both requires, the one update, then
+# each side's installers), all three by default.
+phase() { [[ " ${ROINTA_PHASES:-require update installers} " == *" $1 "* ]]; }
 # Octane's versions, as o-bases and x-bases require them (HostSetup / HostInstaller RELEASES).
 OCTANE_PACKAGES="laravel/octane:^2.22"
 ROADRUNNER_PACKAGES="spiral/roadrunner-http:^4.1 spiral/roadrunner-cli:^2.7"
@@ -1359,6 +1603,8 @@ answers_to_args() {
     # shellcheck disable=SC2206
     [ "$OCTANE_SERVER" != roadrunner ] || REQUIRES+=($ROADRUNNER_PACKAGES)
     OBASES_ARGS=(--backend="$BACKEND_URL" --octane="$OCTANE_SERVER" --no-interaction)
+    # A standalone host's backend .env is its own, written by the backend's installer before this side's runs.
+    [ "$STANDALONE" != yes ] || OBASES_ARGS+=(--backend-env="$(native "$ROINTA_HOST/.env")")
     [ -z "$BACKEND_ENV" ] || OBASES_ARGS+=(--backend-env="$BACKEND_ENV")
     [ -z "$REVERB_APP_KEY" ] || [ -n "$BACKEND_ENV" ] || OBASES_ARGS+=(--realtime-key="$REVERB_APP_KEY")
     [ "$HERD" != yes ] || OBASES_ARGS+=(--herd-octane --herd-proxy)
@@ -1401,12 +1647,17 @@ if [ "$COMMAND" = configure ]; then
             --build) BUILD=yes ;;
             --no-build) BUILD=no ;;
             --skip-estate) SKIP_ESTATE=yes ;;
+            # A standalone host: the backend's options are its script's.
+            --frontend-url | --demo) [ "$STANDALONE" = yes ] || bad "unknown option $arg (install.sh --help: the standard frontend's options)" ;;
             *) bad "unknown option $arg (install.sh --help: the standard frontend's options)" ;;
         esac
     done
+    if [ "$STANDALONE" = yes ] && [ -n "$BACKEND_URL$BACKEND_ENV$REVERB_APP_KEY" ]; then
+        bad "--backend, --backend-env, --realtime-key: a standalone host is its own backend (its API at APP_URL/api/v1, its own .env)"
+    fi
 
     # The backend host (dev): its .env gives the API's address, the realtime key, testing mode, the name and locales.
-    if [ -z "$BACKEND_ENV" ] && [ -z "$REVERB_APP_KEY" ] && [ "$ROINTA_MODE" = dev ]; then BACKEND_ENV=$(find_backend_env); fi
+    if [ -z "$BACKEND_ENV" ] && [ -z "$REVERB_APP_KEY" ] && [ "$ROINTA_MODE" = dev ] && [ "$STANDALONE" != yes ]; then BACKEND_ENV=$(find_backend_env); fi
     if [ -n "$BACKEND_ENV" ]; then
         BACKEND_ENV=$(to_unix "$BACKEND_ENV")
         case "$BACKEND_ENV" in /*) ;; *) BACKEND_ENV="$ROINTA_HOST/$BACKEND_ENV" ;; esac
@@ -1424,7 +1675,13 @@ if [ "$COMMAND" = configure ]; then
         DEFAULT_BACKEND=${DEFAULT_BACKEND:+${DEFAULT_BACKEND%/}/api/v1}
     fi
     [ -n "$DEFAULT_BACKEND" ] || [ "$ROINTA_MODE" != dev ] || DEFAULT_BACKEND="http://$(partner_name | tr '[:upper:]' '[:lower:]').test/api/v1"
-    ask BACKEND_URL "The backend's API (BACKEND_API_URL, ending in /api/v1)" "$DEFAULT_BACKEND" --backend
+    if [ "$STANDALONE" = yes ]; then
+        # The frontend calls its own API.
+        BACKEND_URL="${APP_URL%/}/api/v1"
+        note "the backend: this host ($BACKEND_URL)"
+    else
+        ask BACKEND_URL "The backend's API (BACKEND_API_URL, ending in /api/v1)" "$DEFAULT_BACKEND" --backend
+    fi
     APP_URL=${APP_URL%/}
     BACKEND_URL=${BACKEND_URL%/}
     valid_url "$APP_URL" || bad "APP_URL=$APP_URL: an http(s) address"
@@ -1432,6 +1689,8 @@ if [ "$COMMAND" = configure ]; then
     if [ "$ROINTA_MODE" = dev ]; then
         DEFAULT_TESTING=yes
         [ -z "$BACKEND_ENV" ] || case "$(env_get "$BACKEND_ENV" X_TESTING_MODE)" in true | 1) ;; *) DEFAULT_TESTING=no ;; esac
+        # Installed over (--rerun, --upgrade): the host's own choice.
+        case "$(env_get "$ROINTA_DEFAULTS_ENV" O_BASES_TESTING_MODE)" in false | 0) DEFAULT_TESTING=no ;; true | 1) DEFAULT_TESTING=yes ;; esac
         ask_yes_no TESTING_MODE "Testing mode (a \"Testing mode\" banner: for a backend installed with --testing)" "$DEFAULT_TESTING"
     else
         [ "$TESTING_MODE" != yes ] || bad "--testing is for dev hosts (refused in production)"
@@ -1444,7 +1703,9 @@ if [ "$COMMAND" = configure ]; then
         [ -n "$LOCALES_GIVEN" ] || [ -n "$(env_extra "${ENV_PREFIX}_LOCALES")" ] || LOCALES_GIVEN=$(env_get "$BACKEND_ENV" "${ENV_PREFIX}_LOCALES")
     fi
 
-    if [ -n "$BACKEND_ENV" ]; then
+    if [ "$STANDALONE" = yes ]; then
+        note "realtime key: this host's own (its backend's install writes it, before this side's)"
+    elif [ -n "$BACKEND_ENV" ]; then
         BACKEND_ENV=$(native "$BACKEND_ENV")
         note "realtime key: from $BACKEND_ENV"
     elif [ -n "$REVERB_APP_KEY" ]; then
@@ -1489,18 +1750,20 @@ if [ "$COMMAND" = configure ]; then
     report "handoff REVERB_APP_KEY=$REVERB_APP_KEY"
     report "handoff APP_NAME=${TITLE_GIVEN:-$TITLE}"
     report "show ${ENV_PREFIX}_"
-    report "plan APP_URL:   $APP_URL"
-    report "plan backend:   $BACKEND_URL"
+    [ "$STANDALONE" = yes ] || report "plan APP_URL:   $APP_URL"
+    report "plan backend:   $BACKEND_URL$([ "$STANDALONE" = yes ] && echo ' (this host)')"
     report "plan Octane:    $OCTANE_SERVER$([ "$HERD" = yes ] && echo ", Herd's nginx to it and its /_ws proxy")"
     if [ "$ROINTA_HANDOFF" = yes ]; then :
     elif [ "$SKIP_ESTATE" = yes ]; then report "plan installer: php artisan $APP:install ${APP_ARGS[*]}"
     else
         report "plan installers: php artisan o-bases:install ${OBASES_ARGS[*]}"
-        report "plan             php artisan $APP:install ${APP_ARGS[*]}; o-bases:env; migrate$([ "$BUILD" = yes ] && echo '; npm run build')"
+        report "plan             php artisan $APP:install ${APP_ARGS[*]}; o-bases:env$([ "$STANDALONE" = yes ] || echo '; migrate')$([ "$BUILD" = yes ] && echo '; npm run build')"
     fi
-    report "next the backend's php artisan x-bases:serve running too (the API, Reverb)"
+    [ "$STANDALONE" = yes ] || report "next the backend's php artisan x-bases:serve running too (the API, Reverb)"
     [ "$BUILD" = yes ] || report "next npm run build (or o-bases:serve's Vite in development)"
-    if [ "$ROINTA_MODE" = dev ]; then
+    if [ "$STANDALONE" = yes ]; then
+        [ "$ROINTA_MODE" != dev ] || [ "$HERD" = yes ] || report "next no Herd: a proxy to Octane's port (OCTANE_PORT); open $APP_URL"
+    elif [ "$ROINTA_MODE" = dev ]; then
         [ "$HERD" = yes ] || report "next no Herd: a proxy to Octane's port (OCTANE_PORT); open $APP_URL"
         [ -n "$BACKEND_ENV$REVERB_APP_KEY" ] || report "next live operations: php artisan o-bases:install --env-only --backend-env=<the backend's .env>"
     else
@@ -1517,19 +1780,24 @@ fi
 . "$ROINTA_STATE"
 answers_to_args
 
-step "composer.json: rointa/$APP, Octane ($OCTANE_SERVER)"
-composer require --no-update "${REQUIRES[@]}"
-if [ "$ROINTA_STOP_AFTER" = composer ]; then report "stopped composer"; exit 0; fi
+if phase require; then
+    step "composer.json: rointa/$APP, Octane ($OCTANE_SERVER)"
+    composer require --no-update "${REQUIRES[@]}"
+    if [ "$ROINTA_STOP_AFTER" = composer ]; then report "stopped composer"; exit 0; fi
+fi
 
-step "composer update: the one resolution"
-# shellcheck disable=SC2086
-composer update $ROINTA_UPDATE_ARGS
-# The update runs without the host's scripts (ROINTA_UPDATE_ARGS): the dump runs package:discover.
-# shellcheck disable=SC2086
-composer dump-autoload ${ROINTA_DUMP_ARGS:-}
-if [ "$ROINTA_STOP_AFTER" = update ]; then report "stopped update"; exit 0; fi
+if phase update; then
+    step "composer update: the one resolution"
+    # shellcheck disable=SC2086
+    composer update $ROINTA_UPDATE_ARGS
+    # The update runs without the host's scripts (ROINTA_UPDATE_ARGS): the dump runs package:discover.
+    # shellcheck disable=SC2086
+    composer dump-autoload ${ROINTA_DUMP_ARGS:-}
+    if [ "$ROINTA_STOP_AFTER" = update ]; then report "stopped update"; exit 0; fi
+fi
 # The hand-off: the server script runs the installers (npm install, o-bases:install, ko-<app>:install --skip-estate...).
 [ "$ROINTA_HANDOFF" != yes ] || exit 0
+phase installers || exit 0
 
 if [ "$SKIP_ESTATE" = yes ]; then
     step "The app: php artisan $APP:install --skip-estate"
@@ -1542,9 +1810,16 @@ step "The estate's frontend: php artisan o-bases:install"
 run "$ROINTA_PHP" artisan o-bases:install "${OBASES_ARGS[@]}"
 step "The app: php artisan $APP:install --skip-estate"
 run "$ROINTA_PHP" artisan "$APP:install" "${APP_ARGS[@]}"
-step "The packages' .env keys and the kit's database: o-bases:env, migrate"
-run "$ROINTA_PHP" artisan o-bases:env --no-interaction
-run "$ROINTA_PHP" artisan migrate --force --no-interaction
+# A standalone host's database is the backend's (x-bases:migrate built the framework tables its drivers use): the kit's
+# 0001_01_01 migrations would build users, sessions, cache and jobs over them.
+if [ "$STANDALONE" = yes ]; then
+    step "The packages' .env keys: o-bases:env (the database: the backend's)"
+    run "$ROINTA_PHP" artisan o-bases:env --no-interaction
+else
+    step "The packages' .env keys and the kit's database: o-bases:env, migrate"
+    run "$ROINTA_PHP" artisan o-bases:env --no-interaction
+    run "$ROINTA_PHP" artisan migrate --force --no-interaction
+fi
 if [ "$BUILD" = yes ]; then
     step "The assets: npm run build"
     run npm run build
@@ -1552,46 +1827,58 @@ fi
 STANDARD_FRONTEND
 }
 
-SCRIPT_FILE=""
-SCRIPT_SOURCE=""
-if [ -n "$APP_SCRIPT" ]; then
-    if is_url "$APP_SCRIPT"; then
-        SCRIPT_FILE="$WORK/app-install-host.sh"
-        SCRIPT_SOURCE=$APP_SCRIPT
-        note "fetching $APP_SCRIPT"
-        if [[ "$APP_SCRIPT" =~ ^https://(api\.github\.com|raw\.githubusercontent\.com)/ ]]; then
-            github_get "$APP_SCRIPT" "$SCRIPT_FILE" || die "could not read $APP_SCRIPT"
+# The app's script, for each part (standalone: the backend's, then the frontend's): its file, where it came from, and
+# the release's tag it was read at (prod).
+PART_SCRIPTS=()
+PART_SOURCES=()
+PART_REFS=()
+fetch_script() {
+    local package=$1 file source ref=""
+    if [ -n "$APP_SCRIPT" ]; then
+        if is_url "$APP_SCRIPT"; then
+            file="$WORK/app-install-host.sh"
+            source=$APP_SCRIPT
+            note "fetching $APP_SCRIPT"
+            if [[ "$APP_SCRIPT" =~ ^https://(api\.github\.com|raw\.githubusercontent\.com)/ ]]; then
+                github_get "$APP_SCRIPT" "$file" || die "could not read $APP_SCRIPT"
+            else
+                curl -fsSL -o "$file" "$APP_SCRIPT" || die "could not read $APP_SCRIPT"
+            fi
         else
-            curl -fsSL -o "$SCRIPT_FILE" "$APP_SCRIPT" || die "could not read $APP_SCRIPT"
+            file=$(absolute "$APP_SCRIPT")
+            source=$(native "$file")
+            [ -f "$file" ] || bad "--script=$APP_SCRIPT: no such file"
         fi
+    elif [ "$HOST_MODE" = dev ]; then
+        file="$ESTATE_DIR/$package/$APP_SCRIPT_PATH"
+        source=$(native "$file")
+        [ -d "$ESTATE_DIR/$package" ] || bad "--app=$APP: the estate has no $package/ ($(native "$ESTATE_DIR"))"
+        [ -f "$file" ] || bad "$package has no $APP_SCRIPT_PATH: an app's script makes it installable here (--help: a new app)"
     else
-        SCRIPT_FILE=$(absolute "$APP_SCRIPT")
-        SCRIPT_SOURCE=$(native "$SCRIPT_FILE")
-        [ -f "$SCRIPT_FILE" ] || bad "--script=$APP_SCRIPT: no such file"
+        command -v git > /dev/null 2>&1 || die "git is missing: it lists the release's tags"
+        TAGS=$(github_tags "$package") || die "could not list github.com/$ORG/$package's tags (the token's access, or the name)"
+        ref=$(pick_ref "$ROINTA_CONSTRAINT" "$TAGS")
+        [ -n "$ref" ] || die "github.com/$ORG/$package has no tag that $ROINTA_CONSTRAINT takes"
+        file="$WORK/$package-install-host.sh"
+        source="github.com/$ORG/$package@$ref:$APP_SCRIPT_PATH"
+        note "release: $ref (for $ROINTA_CONSTRAINT)"
+        github_get "https://api.github.com/repos/$ORG/$package/contents/$APP_SCRIPT_PATH?ref=$ref" "$file" \
+            || die "could not read $source (the release may predate app scripts: --script=<path|url>)"
     fi
-elif [ "$HOST_MODE" = dev ]; then
-    SCRIPT_FILE="$ESTATE_DIR/$PACKAGE/$APP_SCRIPT_PATH"
-    SCRIPT_SOURCE=$(native "$SCRIPT_FILE")
-    [ -d "$ESTATE_DIR/$PACKAGE" ] || bad "--app=$APP: the estate has no $PACKAGE/ ($(native "$ESTATE_DIR"))"
-    [ -f "$SCRIPT_FILE" ] || bad "$PACKAGE has no $APP_SCRIPT_PATH: an app's script makes it installable here (--help: a new app)"
-else
-    command -v git > /dev/null 2>&1 || die "git is missing: it lists the release's tags"
-    TAGS=$(github_tags "$PACKAGE") || die "could not list github.com/$NAMESPACE/$PACKAGE's tags (the token, or the name)"
-    REF=$(pick_ref "$ROINTA_CONSTRAINT" "$TAGS")
-    [ -n "$REF" ] || die "github.com/$NAMESPACE/$PACKAGE has no tag that $ROINTA_CONSTRAINT takes"
-    SCRIPT_FILE="$WORK/app-install-host.sh"
-    SCRIPT_SOURCE="github.com/$NAMESPACE/$PACKAGE@$REF:$APP_SCRIPT_PATH"
-    note "release: $REF (for $ROINTA_CONSTRAINT)"
-    github_get "https://api.github.com/repos/$NAMESPACE/$PACKAGE/contents/$APP_SCRIPT_PATH?ref=$REF" "$SCRIPT_FILE" \
-        || die "could not read $SCRIPT_SOURCE (the release may predate app scripts: --script=<path|url>)"
-fi
-note "script: $SCRIPT_SOURCE"
+    note "script: $source"
+    PART_SCRIPTS+=("$file")
+    PART_SOURCES+=("$source")
+    PART_REFS+=("$ref")
+}
+i=0
+for part in $PARTS; do
+    fetch_script "${PART_PACKAGES[$i]:-}"
+    i=$((i + 1))
+done
 
-# The contract's environment, exported to the app's script alone (its children inherit it; nothing here is secret).
+# The contract's environment, exported to the app's scripts alone (their children inherit it; nothing here is secret).
 REPORT="$WORK/report"
-STATE="$WORK/state"
 : > "$REPORT"
-: > "$STATE"
 UPDATE_ARGS=(--prefer-dist --no-progress ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"})
 [ "$HOST_MODE" != prod ] || UPDATE_ARGS+=(--no-dev)
 # --no-scripts: a fresh skeleton's post-update-cmd runs boost:update, which fails until boost:install (Laravel Boost is
@@ -1599,12 +1886,14 @@ UPDATE_ARGS=(--prefer-dist --no-progress ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@
 UPDATE_ARGS+=(--no-scripts)
 DUMP_ARGS=()
 [ "$HOST_MODE" != prod ] || DUMP_ARGS+=(--no-dev --optimize)
-export ROINTA_CONTRACT=$CONTRACT ROINTA_SIDE=$SIDE ROINTA_MODE=$HOST_MODE ROINTA_HOST=$HOST ROINTA_NAME=$NAME \
+STANDALONE=no
+[ "$SIDE" != standalone ] || STANDALONE=yes
+export ROINTA_CONTRACT=$CONTRACT ROINTA_MODE=$HOST_MODE ROINTA_HOST=$HOST ROINTA_NAME=$NAME \
     ROINTA_OS=$OS ROINTA_ESTATE=${ESTATE_DIR:-} ROINTA_CONSTRAINT=$ROINTA_CONSTRAINT ROINTA_PHP=$PHP \
     ROINTA_COMPOSER ROINTA_NODE=$NODE ROINTA_UPDATE_ARGS="${UPDATE_ARGS[*]}" ROINTA_DUMP_ARGS="${DUMP_ARGS[*]}" ROINTA_FROM=$FROM \
     ROINTA_DEFAULTS_ENV=$DEFAULTS_ENV ROINTA_ENV_EXTRA=$APP_ENV_EXTRA ROINTA_RERUN=$RERUN ROINTA_HANDOFF=$HANDOFF ROINTA_STOP_AFTER=$STOP_AFTER \
-    ROINTA_ASSUME_YES=$ASSUME_YES ROINTA_DRY_RUN=$DRY_RUN ROINTA_TTY=$TTY ROINTA_LOG=$LOG_FILE ROINTA_STATE=$STATE \
-    ROINTA_REPORT=$REPORT
+    ROINTA_ASSUME_YES=$ASSUME_YES ROINTA_DRY_RUN=$DRY_RUN ROINTA_TTY=$TTY ROINTA_LOG=$LOG_FILE ROINTA_REPORT=$REPORT \
+    ROINTA_STANDALONE=$STANDALONE
 ROINTA_COMPOSER=$(composer_launcher)
 # Herd's configuration (dev): its parked folders, its linked sites. Empty where Herd is not.
 HERD_VALET=""
@@ -1613,8 +1902,10 @@ if [ "$HOST_MODE" = dev ]; then
         if [ -d "$candidate" ]; then HERD_VALET=$candidate; break; fi
     done
 fi
-ROINTA_INSTALLER=$(native "$SELF")
-export ROINTA_HERD=$HERD_VALET ROINTA_INSTALLER
+# This installer: its file (the package's own when the artisan command runs a copy), and how to run it again.
+ROINTA_INSTALLER=$(native "${INSTALLER_SOURCE:-$SELF}")
+ROINTA_INSTALLER_SHOWN=$(installer_shown)
+export ROINTA_HERD=$HERD_VALET ROINTA_INSTALLER ROINTA_INSTALLER_SHOWN
 # Herd's parked folders, one per line (its config.json, read with PHP).
 herd_parked() {
     [ -f "$HERD_VALET/config.json" ] || return 0
@@ -1663,48 +1954,162 @@ PS1
     LAST_SHOWN=""
     hosts_has "$site"
 }
-# The app's script, run from the host's folder (the run's own while the host is still to make) with its arguments;
-# its status is the function's.
-app_script() { (trap - ERR; if [ -d "$HOST" ]; then cd "$HOST"; else cd "$WORK"; fi && bash "$SCRIPT_FILE" "$@"); }
+# A part's script (by its index in PARTS), run from the host's folder (the run's own while the host is still to make)
+# with its arguments and the part's own contract values; its status is the function's.
+PART_TITLES=()
+PART_ENVS=()
+PART_STATES=()
+part_side() { printf '%s\n' $PARTS | sed -n "$(($1 + 1))p"; }
+part_script() {
+    local i=$1
+    shift
+    (
+        trap - ERR
+        export ROINTA_SIDE="$(part_side "$i")" ROINTA_PACKAGE="${PART_PACKAGES[$i]:-}" ROINTA_STATE="${PART_STATES[$i]:-$WORK/state-$i}" \
+            ROINTA_APP_TITLE="${PART_TITLES[$i]:-}" ROINTA_APP_ENV="${PART_ENVS[$i]:-}"
+        if [ -d "$HOST" ]; then cd "$HOST"; else cd "$WORK"; fi
+        bash "${PART_SCRIPTS[$i]}" "$@"
+    )
+}
 
-DESCRIBE=$(app_script describe) || die "the app's script does not describe itself (bash $SCRIPT_SOURCE describe)"
-described() { printf '%s\n' "$DESCRIBE" | tr -d '\r' | sed -n "s/^$1=//p" | head -1; }
-[ "$(described contract)" = "$CONTRACT" ] || fail 3 "the app's script speaks contract $(described contract), this installer $CONTRACT: take the matching installer"
-[ "$(described side)" = "$SIDE" ] || fail 3 "the app's script installs a $(described side), and $(native "$HOST") is a $SIDE host (--side, or the $(described side)'s folder)"
-DESCRIBED_PACKAGE=$(described package)
-[[ "$DESCRIBED_PACKAGE" =~ ^$PREFIX-[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail 3 "the app's script names package \"$DESCRIBED_PACKAGE\": not a $SIDE app ($PREFIX-<name>)"
-[ -z "$PACKAGE" ] || [ "$PACKAGE" = "$DESCRIBED_PACKAGE" ] || bad "--app=$APP is $PACKAGE, but the script installs $DESCRIBED_PACKAGE"
-PACKAGE=$DESCRIBED_PACKAGE
-TITLE=$(described title)
-TITLE=${TITLE:-$PACKAGE}
-PACKAGES=$(described packages)
-[ -n "$PACKAGES" ] || fail 3 "the app's script lists no packages (describe: packages=...)"
-for package in $PACKAGES; do [[ "$package" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail 3 "the app's script lists \"$package\": not a package's name"; done
-[[ " $PACKAGES " == *" $PACKAGE "* ]] || PACKAGES="$PACKAGES $PACKAGE"
-export ROINTA_PACKAGE=$PACKAGE
-note "app: $TITLE ($NAMESPACE/$PACKAGE, $(printf '%s' "$PACKAGES" | wc -w | tr -d ' ') estate packages)"
-# steps=standard: this file's own steps for the side install the app; its script only describes it.
-case "$(described steps)" in
-    "") ;;
-    standard)
-        APP_ENV=$(described env)
-        [[ "$APP_ENV" =~ ^[A-Z][A-Z0-9_]*$ ]] || fail 3 "the app's script says steps=standard without env=<PREFIX> (its .env keys' prefix, as NEXUS)"
-        SCRIPT_FILE="$WORK/standard-$SIDE.sh"
-        SCRIPT_SOURCE="the standard $SIDE's steps ($SCRIPT_SOURCE describes the app)"
-        "standard_$SIDE" > "$SCRIPT_FILE"
-        export ROINTA_APP_TITLE=$TITLE ROINTA_APP_ENV=$APP_ENV
-        note "steps: the standard $SIDE's (.env prefix ${APP_ENV}_)"
-        ;;
-    *) fail 3 "the app's script says steps=$(described steps): standard, or no steps line (its own)" ;;
-esac
+# Each part's script describes its app: the contract, the side, its package, title and estate packages, its steps.
+PACKAGES=""
+i=0
+for part in $PARTS; do
+    prefix=$(part_prefix "$part")
+    DESCRIBE=$(part_script "$i" describe) || die "the app's script does not describe itself (bash ${PART_SOURCES[$i]} describe)"
+    described() { printf '%s\n' "$DESCRIBE" | tr -d '\r' | sed -n "s/^$1=//p" | head -1; }
+    [ "$(described contract)" = "$CONTRACT" ] || fail 3 "the app's script speaks contract $(described contract), this installer $CONTRACT: take the matching installer"
+    [ "$(described side)" = "$part" ] || fail 3 "the app's script installs a $(described side), and $(native "$HOST") is a $SIDE host (--side, or the $(described side)'s folder)"
+    package=$(described package)
+    [[ "$package" =~ ^$prefix-[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail 3 "the app's script names package \"$package\": not a $part app ($prefix-<name>)"
+    [ -z "${PART_PACKAGES[$i]:-}" ] || [ "${PART_PACKAGES[$i]}" = "$package" ] || bad "--app=$APP is ${PART_PACKAGES[$i]}, but the script installs $package"
+    PART_PACKAGES[$i]=$package
+    title=$(described title)
+    PART_TITLES[$i]=${title:-$package}
+    listed=$(described packages)
+    [ -n "$listed" ] || fail 3 "the app's script lists no packages (describe: packages=...)"
+    for entry in $listed $package; do
+        [[ "$entry" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail 3 "the app's script lists \"$entry\": not a package's name"
+        [[ " $PACKAGES " == *" $entry "* ]] || PACKAGES="${PACKAGES:+$PACKAGES }$entry"
+    done
+    PART_STATES[$i]="$WORK/state-$i"
+    : > "${PART_STATES[$i]}"
+    note "app: ${PART_TITLES[$i]} ($NAMESPACE/$package, $(printf '%s' "$listed" | wc -w | tr -d ' ') estate packages)"
+    # steps=standard: this file's own steps for the side install the app; its script only describes it.
+    case "$(described steps)" in
+        "")
+            [ "$SIDE" != standalone ] || fail 3 "a standalone host runs both sides' standard steps, and $package's script has its own (steps=standard)"
+            PART_ENVS[$i]=""
+            ;;
+        standard)
+            PART_ENVS[$i]=$(described env)
+            [[ "${PART_ENVS[$i]}" =~ ^[A-Z][A-Z0-9_]*$ ]] || fail 3 "the app's script says steps=standard without env=<PREFIX> (its .env keys' prefix, as NEXUS)"
+            PART_SOURCES[$i]="the standard $part's steps (${PART_SOURCES[$i]} describes the app)"
+            PART_SCRIPTS[$i]="$WORK/standard-$part.sh"
+            "standard_$part" > "${PART_SCRIPTS[$i]}"
+            note "steps: the standard $part's (.env prefix ${PART_ENVS[$i]}_)"
+            ;;
+        *) fail 3 "the app's script says steps=$(described steps): standard, or no steps line (its own)" ;;
+    esac
+    i=$((i + 1))
+done
+PACKAGE=${PART_PACKAGES[0]}
+TITLE=${PART_TITLES[0]}
 
 # ---------------------------------------------------------------------------------------------------------------------
-step "The app's answers: $PACKAGE"
+step "Laravel: the estate's, held to the host's"
 # ---------------------------------------------------------------------------------------------------------------------
-if app_script configure ${APP_ARGS[@]+"${APP_ARGS[@]}"}; then :; else
-    code=$?
-    fail "$code" "the app's script stopped while configuring (nothing changed)"
+# The laravel/framework constraints the app's packages carry (dev: their closure on disk; prod: the base packages'
+# composer.json at the release's tag), each of which the host's Laravel must meet. None found: not checked.
+LARAVEL_CONSTRAINTS=()
+if [ "$DRY_RUN" = yes ] && [ ! -x "$PHP" ]; then
+    note "not checked (PHP to be installed)"
+elif [ "$HOST_MODE" = dev ]; then
+    # shellcheck disable=SC2086
+    while IFS= read -r entry || [ -n "$entry" ]; do [ -z "$entry" ] || LARAVEL_CONSTRAINTS+=("$entry"); done < <(php_code "$(native "$ESTATE_DIR")" ${PART_PACKAGES[@]} <<'PHP'
+<?php
+$root = $argv[1];
+$seen = [];
+$found = [];
+$queue = array_slice($argv, 2);
+while ($queue) {
+    $name = array_shift($queue);
+    if (isset($seen[$name]) || ! is_file("$root/$name/composer.json")) continue;
+    $seen[$name] = true;
+    $require = (array) (json_decode((string) file_get_contents("$root/$name/composer.json"), true)['require'] ?? []);
+    if (is_string($require['laravel/framework'] ?? null)) $found[$require['laravel/framework']] = true;
+    foreach (array_keys($require) as $package) if (str_starts_with($package, 'rointa/')) $queue[] = substr($package, 7);
+}
+echo implode("\n", array_keys($found));
+PHP
+)
+else
+    REF=""
+    for entry in ${PART_REFS[@]+"${PART_REFS[@]}"}; do [ -n "$REF" ] || REF=$entry; done
+    for framework in $FRAMEWORK_PACKAGES; do
+        [ -n "$REF" ] || break
+        if github_get "https://api.github.com/repos/$ORG/$framework/contents/composer.json?ref=$REF" "$WORK/$framework-composer.json" 2> /dev/null; then
+            # shellcheck disable=SC2016
+            entry=$(php_code "$(native "$WORK/$framework-composer.json")" <<< '<?php $r = (json_decode((string) file_get_contents($argv[1]), true) ?: [])["require"]["laravel/framework"] ?? null; echo is_string($r) ? $r : "";' 2> /dev/null || true)
+            [ -z "$entry" ] || [[ " ${LARAVEL_CONSTRAINTS[*]-} " == *" $entry "* ]] || LARAVEL_CONSTRAINTS+=("$entry")
+        else
+            note "github.com/$ORG/$framework@$REF: composer.json not read"
+        fi
+    done
 fi
+# The host's Laravel, from its composer.lock (empty when it has none, or a branch).
+host_laravel() {
+    [ -f "$HOST/composer.lock" ] || return 0
+    # shellcheck disable=SC2016
+    php_code "$(native "$HOST/composer.lock")" <<< '<?php foreach ((array) ((json_decode((string) file_get_contents($argv[1]), true) ?: [])["packages"] ?? []) as $p) if (($p["name"] ?? "") === "laravel/framework") { echo ltrim((string) $p["version"], "vV"); break; }' 2> /dev/null || true
+}
+# Whether a Laravel version meets every constraint (pick_ref's matcher, the version as a tag).
+laravel_meets() {
+    local constraint
+    for constraint in ${LARAVEL_CONSTRAINTS[@]+"${LARAVEL_CONSTRAINTS[@]}"}; do
+        [ -n "$(pick_ref "$constraint" "refs/tags/v$1")" ] || return 1
+    done
+}
+LARAVEL_WANTED=$(IFS=,; printf '%s' "${LARAVEL_CONSTRAINTS[*]-}")
+KIT_SPEC=$KIT
+if [ ${#LARAVEL_CONSTRAINTS[@]} -eq 0 ]; then
+    [ "$DRY_RUN" = yes ] && [ ! -x "$PHP" ] || note "the estate names no laravel/framework constraint here: not checked"
+elif [ "$CREATE" = yes ]; then
+    # laravel/laravel's major is the framework's: the kit at the constraint's (the React kit has no releases: checked
+    # once made).
+    if [ "$KIT" = "$BACKEND_KIT" ] && [[ "${LARAVEL_CONSTRAINTS[0]}" =~ ^[\^~]?v?([0-9]+)(\.[0-9*x]+)*$ ]]; then KIT_SPEC="$KIT:^${BASH_REMATCH[1]}.0"; fi
+    note "the estate requires laravel/framework $LARAVEL_WANTED: the host made with $KIT_SPEC$([ "$KIT_SPEC" = "$KIT" ] && echo ', then checked')"
+else
+    HOST_LARAVEL=$(host_laravel)
+    if [[ ! "$HOST_LARAVEL" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        note "the host's Laravel (${HOST_LARAVEL:-no composer.lock}) is not a release: not checked against $LARAVEL_WANTED"
+    elif laravel_meets "$HOST_LARAVEL"; then
+        note "the host's Laravel $HOST_LARAVEL meets the estate's $LARAVEL_WANTED"
+    else
+        bad "the host runs Laravel $HOST_LARAVEL and the estate's release requires $LARAVEL_WANTED: give an empty folder (the host is made at that Laravel) with --from=$(native "$HOST") to carry this one over"
+    fi
+fi
+
+# ---------------------------------------------------------------------------------------------------------------------
+step "The app's answers: ${PART_PACKAGES[*]}"
+# ---------------------------------------------------------------------------------------------------------------------
+# A value a part's configure kept in its state (its own file, written with printf %q).
+state_get() { (set +u; . "$1" > /dev/null 2>&1; printf '%s' "${!2:-}"); }
+i=0
+for part in $PARTS; do
+    args=(${APP_ARGS[@]+"${APP_ARGS[@]}"})
+    if [ "$STANDALONE" = yes ] && [ "$part" = frontend ]; then
+        # The backend's answers, the host's: its one address, its testing mode.
+        args+=(--url="$(state_get "${PART_STATES[0]}" APP_URL)")
+        if [ "$(state_get "${PART_STATES[0]}" TESTING_MODE)" = yes ]; then args+=(--testing); else args+=(--no-testing); fi
+    fi
+    if part_script "$i" configure ${args[@]+"${args[@]}"}; then :; else
+        code=$?
+        fail "$code" "the app's script stopped while configuring (nothing changed)"
+    fi
+    i=$((i + 1))
+done
 # The app's lines, read once.
 reported() { tr -d '\r' < "$REPORT" | sed -n "s/^$1 //p"; }
 APP_PAIRS=()
@@ -1739,7 +2144,7 @@ note "host:      $(native "$HOST") ($SIDE, $HOST_MODE)$([ "$RERUN" = yes ] && ec
 [ -z "$HERD_VALET" ] || note "Herd:      $(herd_serves && echo "serves $(native "$(dirname "$HOST")")" || echo "herd link $NAME (its folder is not parked)")"
 [ -z "$FROM" ] || note "from:      $(native "$FROM"): .env, auth.json, public/brand$([ "$CARRY_DATA" = yes ] && echo ', storage/app, SQLite')$([ "$CARRY_PACKAGES" = yes ] && echo ', its own packages') (read only)"
 if [ "$HOST_MODE" = dev ]; then note "estate:    $(native "$ESTATE_DIR")/* symlinked, at $ROINTA_CONSTRAINT"
-else note "estate:    github.com/$NAMESPACE ($(printf '%s' "$PACKAGES" | wc -w | tr -d ' ') repositories) at $ROINTA_CONSTRAINT, token: ${TOKEN_SOURCE:-none yet}"; fi
+else note "estate:    github.com/$ORG ($(printf '%s' "$PACKAGES" | wc -w | tr -d ' ') repositories) at $ROINTA_CONSTRAINT, token: ${TOKEN_SOURCE:-none yet}"; fi
 [ ${#APP_REQUIRES[@]} -eq 0 ] || note "requires:  ${APP_REQUIRES[*]}"
 while IFS= read -r line; do note "$line"; done < <(reported plan)
 [ ${#EXTRA_KEYS[@]} -eq 0 ] || note ".env:      ${EXTRA_KEYS[*]}"
@@ -1770,24 +2175,32 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------------------
 if [ "$CREATE" = yes ]; then
-    step "The host: composer create-project $KIT"
+    step "The host: composer create-project $KIT_SPEC"
     # ---------------------------------------------------------------------------------------------------------------------
     # Made from its parent folder (an empty folder is taken out first: create-project wants a new or empty one, and some
     # Composer releases refuse an existing one on Windows).
     run mkdir -p "$(dirname "$HOST")"
     [ ! -d "$HOST" ] || run rmdir "$HOST"
-    say_command composer create-project "$KIT" "$NAME" ${KIT_ARGS[@]+"${KIT_ARGS[@]}"} --prefer-dist --no-interaction
+    say_command composer create-project "$KIT_SPEC" "$NAME" ${KIT_ARGS[@]+"${KIT_ARGS[@]}"} --prefer-dist --no-interaction
     if [ "$DRY_RUN" != yes ]; then
         (
             trap - ERR
             cd "$(dirname "$HOST")"
             COMPOSER_NO_INTERACTION=1 COMPOSER_ALLOW_SUPERUSER=$([ "$IS_ROOT" = yes ] && echo 1 || echo 0) \
-                "${COMPOSER_CMD[@]}" create-project "$KIT" "$NAME" ${KIT_ARGS[@]+"${KIT_ARGS[@]}"} --prefer-dist --no-interaction \
+                "${COMPOSER_CMD[@]}" create-project "$KIT_SPEC" "$NAME" ${KIT_ARGS[@]+"${KIT_ARGS[@]}"} --prefer-dist --no-interaction \
                 ${PLATFORM_FLAGS[@]+"${PLATFORM_FLAGS[@]}"}
-        ) || die "composer create-project $KIT failed (its lines above)"
+        ) || die "composer create-project $KIT_SPEC failed (its lines above)"
         LAST_SHOWN=""
         HOST=$(absolute "$HOST")
         [ -f "$HOST/$KIT_FILE" ] && [ -f "$HOST/artisan" ] || die "$(native "$HOST") was made, but holds no $KIT_FILE: not the $SIDE's kit"
+        # The kit's Laravel (the React kit has no releases to pin), held to the estate's before anything is installed.
+        if [ ${#LARAVEL_CONSTRAINTS[@]} -gt 0 ]; then
+            HOST_LARAVEL=$(host_laravel)
+            if [[ "$HOST_LARAVEL" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && ! laravel_meets "$HOST_LARAVEL"; then
+                die "the kit made $(native "$HOST") with Laravel $HOST_LARAVEL, and the estate's release requires $LARAVEL_WANTED: $KIT has moved on from the estate (remove the folder; an older release of the estate, or a newer one)"
+            fi
+            note "Laravel ${HOST_LARAVEL:-?}: meets the estate's $LARAVEL_WANTED"
+        fi
     fi
 fi
 
@@ -1911,7 +2324,7 @@ WANTED=()
 if [ "$HOST_MODE" = dev ]; then
     WANTED=(estate "$(native "$ESTATE_DIR")/*")
 else
-    for package in $PACKAGES; do WANTED+=("$package" "https://github.com/$NAMESPACE/$package.git"); done
+    for package in $PACKAGES; do WANTED+=("$package" "https://github.com/$ORG/$package.git"); done
 fi
 if [ "$DRY_RUN" = yes ]; then
     STATE_LINES=$(for ((i = 0; i < ${#WANTED[@]}; i += 2)); do echo "repository ${WANTED[$i]} ${WANTED[$((i + 1))]}"; done; echo "stability stable"; echo "prefer-stable false"; echo "preferred-install dist")
@@ -1936,11 +2349,12 @@ if [ "$HOST_MODE" = dev ]; then
     # The app's list (prod's repositories), held to the estate on disk: its closure of rointa/* requires. The server
     # script the hand-off runs is the base package's: every app reaches it.
     # shellcheck disable=SC2086
-    DRIFT=$(php_code "$(native "$ESTATE_DIR")" "$PACKAGE" "$BASE_PACKAGE" $PACKAGES <<'PHP'
+    # A standalone host: both apps' closures, both base packages.
+    DRIFT=$(php_code "$(native "$ESTATE_DIR")" "${PART_PACKAGES[*]}" "$BASE_PACKAGE" $PACKAGES <<'PHP'
 <?php
-[$root, $start, $base] = [$argv[1], $argv[2], $argv[3]];
+[$root, $starts, $bases] = [$argv[1], $argv[2], $argv[3]];
 $seen = [];
-$queue = [$start];
+$queue = preg_split('/\s+/', trim($starts));
 while ($queue) {
     $name = array_shift($queue);
     if (isset($seen[$name]) || ! is_file("$root/$name/composer.json")) continue;
@@ -1953,10 +2367,10 @@ $listed = array_slice($argv, 4);
 $missing = array_diff(array_keys($seen), $listed);
 $extra = array_diff($listed, array_keys($seen));
 echo trim(($missing ? 'missing: '.implode(' ', $missing).' ' : '').($extra ? 'not reached: '.implode(' ', $extra).' ' : '')
-    .(isset($seen[$base]) ? '' : "the base package $base not reached"));
+    .implode(' ', array_map(fn ($base) => "the base package $base not reached", array_filter(preg_split('/\s+/', trim($bases)), fn ($base) => ! isset($seen[$base])))));
 PHP
 )
-    [ -z "$DRIFT" ] || warn "the app's package list (describe) differs from $PACKAGE's closure on disk ($DRIFT): update its script"
+    [ -z "$DRIFT" ] || warn "the app's package list (describe) differs from ${PART_PACKAGES[*]}'s closure on disk ($DRIFT): update its script"
 else
     [ "$(state preferred-install)" = dist ] || composer_run config preferred-install dist
     # The constraint names a branch: Composer may take it only with dev stability.
@@ -2001,16 +2415,42 @@ fi
 
 # ---------------------------------------------------------------------------------------------------------------------
 # (its requires, the one composer update, then its installer unless the server script runs it)
-step "The app's install: $PACKAGE"
+step "The app's install: ${PART_PACKAGES[*]}"
 # ---------------------------------------------------------------------------------------------------------------------
+# One part: its install. A standalone host, its phases across both scripts (ROINTA_PHASES): both requires, the one
+# update (the frontend's), then the backend's installers (its .env, migrations, Reverb's key), then the frontend's.
 APP_START=$SECONDS
-if app_script install; then :; else
-    code=$?
-    fail "$code" "the app's install failed ($SCRIPT_SOURCE: its lines above)"
-fi
+if [ "$STANDALONE" = yes ]; then SEQUENCE=("0:require" "1:require update" "0:installers" "1:installers"); else SEQUENCE=("0:"); fi
+k=0
+for entry in "${SEQUENCE[@]}"; do
+    i=${entry%%:*}
+    if ROINTA_PHASES=${entry#*:} part_script "$i" install; then :; else
+        code=$?
+        fail "$code" "the app's install failed (${PART_SOURCES[$i]}: its lines above)"
+    fi
+    # --stop-after: after both requires (composer), or the update.
+    [ "$k" -eq 0 ] || [ -z "$(reported stopped)" ] || break
+    k=$((k + 1))
+done
 APP_SECONDS=$((SECONDS - APP_START))
 APP_TIMES=$(reported time | while read -r seconds label; do printf '      %-56s %5ss\n' "$label" "$seconds"; done)
 STOPPED=$(reported stopped | tail -1)
+
+# The host's record, which --upgrade reads again (nothing secret), once the install went through.
+if [ -z "$STOPPED" ] && [ "$DRY_RUN" != yes ]; then
+    {
+        echo "# rointa/installer: how this host was installed. php artisan rointa:upgrade (install.sh --upgrade) reads it."
+        echo "contract=$CONTRACT"
+        echo "side=$SIDE"
+        echo "mode=$HOST_MODE"
+        echo "app=${PACKAGE#k[xo]-}"
+        echo "packages=${PART_PACKAGES[*]}"
+        echo "constraint=$ROINTA_CONSTRAINT"
+        [ "$HOST_MODE" != prod ] || echo "org=$ORG"
+        [ "$HOST_MODE" != dev ] || echo "estate=$(native "$ESTATE_DIR")"
+        echo "installed=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } > "$HOST/$RECORD_FILE" || warn "$RECORD_FILE not written: --upgrade then reads composer.json"
+fi
 
 # ---------------------------------------------------------------------------------------------------------------------
 if [ -z "$STOPPED" ] && [ "$HANDOFF" = yes ]; then
@@ -2087,6 +2527,7 @@ if [ "$HANDOFF" = yes ] && [ -z "$STOPPED" ]; then
 else
     note "  cd $(native "$HOST") && $CHECK"
     note "  $SERVE   (Octane: never php artisan serve)"
+    [ "$STANDALONE" != yes ] || note "  (one Octane for the pages and the API they call: keep several workers, or pages wait on their own API)"
     while IFS= read -r line; do note "  $line"; done < <(reported next)
     if [ "$HOST_MODE" = prod ] && [ -z "$STOPPED" ]; then
         shown_pairs=""
