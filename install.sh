@@ -553,7 +553,11 @@ snapshot_host() {
 rollback() {
     local file ok=yes
     for file in $SNAPSHOT_FILES; do
-        if [ -f "$SNAPSHOT/$file" ]; then
+        if [ -f "$SNAPSHOT/$file" ] && [ -f "$HOST/$file" ]; then
+            # The content as it was, the owner and mode as they are now: a server script that ran meanwhile handed the
+            # host to its deploy user (a .env put back as root's alone would stop the app and the next run reading it).
+            cat "$SNAPSHOT/$file" > "$HOST/$file" || ok=no
+        elif [ -f "$SNAPSHOT/$file" ]; then
             cp -p "$SNAPSHOT/$file" "$HOST/$file" || ok=no
         elif [ -f "$SNAPSHOT/$file.absent" ]; then
             rm -f "$HOST/$file" || ok=no

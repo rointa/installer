@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-09: a rollback that keeps the deploy user's files
+
+- **A rollback puts back each file's content, not its owner and mode** where the file is still there. The snapshot is
+  taken before the server script runs, while root owns the host. After a failure late in the script, `cp -p` put back a
+  `.env` readable by root alone in a host the script had handed to its deploy user, so the next run stopped at
+  `file_get_contents(.env): Permission denied`.
+
 ## 2026-12-09: a token with a line ending
 
 - **The GitHub token loses its whitespace** (from the environment, the question or an `auth.json`). A token written on
