@@ -63,6 +63,9 @@
 # non-zero; 0 means everything worked. GITHUB_TOKEN is never printed nor logged. Serve the host through Octane only.
 # =====================================================================================================================
 set -Eeuo pipefail
+# What it makes is readable by the web server's group whatever umask its caller ran under: a strict one (077) made the
+# host's folder 700, and nginx then reached none of the files under it. Secrets are chmodded where they are written.
+umask 022
 
 CONTRACT=1
 # This file, by its absolute path: a copy is held to the estate's installer in dev (an old copy stops).

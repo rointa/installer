@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-09: the caller's umask
+
+- **The installer sets `umask 022` at its start**, as the server scripts do. Run under a strict umask (077), it made the
+  host with `composer create-project` as a 700 folder, before the server script's own umask applied, and nginx reached
+  none of the files under it (Asfram's front end served no asset). Secrets are still chmodded where they are written
+  (its work folder 700, `auth.json` 600).
+
 ## 2026-12-09: a rollback that keeps the deploy user's files
 
 - **A rollback puts back each file's content, not its owner and mode** where the file is still there. The snapshot is
