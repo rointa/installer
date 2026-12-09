@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-09: a token with a line ending
+
+- **The GitHub token loses its whitespace** (from the environment, the question or an `auth.json`). A token written on
+  Windows ends in a CR. GitHub's API check took it anyway, but `git ls-remote` encodes it into its Basic header, so
+  GitHub refused the tag listing: "could not list github.com/rointa/ko-ora's tags".
+
 ## 2026-12-08: environments, and a server that asks
 
 - **The estate's release is read, not fixed.** The installer no longer carries a constraint (it was `^0.1.10` for prod,

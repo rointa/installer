@@ -1104,6 +1104,8 @@ if [ "$HOST_MODE" = prod ]; then
             TOKEN_LABEL=$OFFERED_LABEL
         fi
     fi
+    # A token has no whitespace: a pasted or Windows-written one's CR or newline would break git's Basic header.
+    GITHUB_TOKEN=${GITHUB_TOKEN//[[:space:]]/}
     if [ -n "$GITHUB_TOKEN" ]; then
         github_check
     elif [ "$DRY_RUN" = yes ]; then
