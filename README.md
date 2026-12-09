@@ -177,7 +177,7 @@ is also an environment variable, and `--yes` takes the defaults.
 | `--environment=NAME` | `APP_ENVIRONMENT` | `APP_ENV`. prod: `production` (default) or `staging`; dev: `local` (default) or `testing`. Production seeds the app's own rows and fakes nothing (`--demo` and `--testing` refused); the others ask about demo rows and testing mode. Handed off to the server script |
 | `--github-org=NAME`, `<org>/<app>` | `GITHUB_ORG` | prod: the organization holding the repositories (default `rointa`; the Composer packages stay `rointa/*`) |
 | `--estate=PATH` | `ESTATE_DIR` | dev: the estate's folder (default: the one holding this installer, else a `<folder>/*` path repository the host already has) |
-| `--constraint=C` | `ROINTA_CONSTRAINT` | prod: the release, `^0.1.10` or a tag (dev: `^0.1.5`) |
+| `--constraint=C` | `ROINTA_CONSTRAINT` | the estate's release, a constraint or a tag. Asked, offering `^` the newest `vX.Y.Z` tag of the app's package (prod: on GitHub; dev: in the estate's folder); Enter keeps it, an answer overrides it |
 | | `GITHUB_TOKEN` | prod: else asked first, hidden (enter: the host's, the old host's or Composer's global token), then checked with GitHub |
 | `--from=PATH` | `FROM_DIR` | the old host, after a Laravel upgrade (see "Laravel upgrades") |
 | `--carry-data`, `--no-carry-data` | `CARRY_DATA` | `--from`: storage/app and the SQLite database too (asked: yes) |

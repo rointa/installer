@@ -72,8 +72,9 @@ NAMESPACE=rointa
 DEFAULT_ORG=rointa
 # The host's record of its install, which --upgrade reads (KEY=VALUE lines; nothing secret).
 RECORD_FILE=.rointa-install
-DEV_CONSTRAINT='^0.1.5'
-PROD_CONSTRAINT='^0.1.10'
+# The estate's release is never fixed here: ^ the newest vX.Y.Z tag of the app's package (prod: its GitHub repository;
+# dev: its folder in the estate), else this repository's, is offered (--constraint, or the question, takes another).
+RELEASE_REPO_FALLBACK=air
 APP_SCRIPT_PATH=scripts/install-host.sh
 BACKEND_KIT=laravel/laravel
 FRONTEND_KIT=laravel/blank-react-starter-kit
@@ -165,7 +166,7 @@ HOST_DIR="${HOST_DIR:-}"                    # the host (default: the current fol
 CREATE_HOST="${CREATE_HOST:-}"              # yes | no: make a missing host with the side's kit (asked: yes)
 FROM_DIR="${FROM_DIR:-}"                    # the old host, after a Laravel upgrade: .env, auth.json, brand, data carried
 ESTATE_DIR="${ESTATE_DIR:-}"                # dev: the estate's folder (Repos); default: the one holding this file, or a path repository
-ROINTA_CONSTRAINT="${ROINTA_CONSTRAINT:-}"  # prod: the estate's release (^0.1.10, or a tag); dev: ^0.1.5
+ROINTA_CONSTRAINT="${ROINTA_CONSTRAINT:-}"  # the estate's release: a constraint or a tag (default: ^ the newest release's tag)
 GITHUB_TOKEN="${GITHUB_TOKEN:-}"            # prod: reads github.com/<org>/* (else asked, hidden: the host's or Composer's offered)
 APP_ENV_EXTRA="${APP_ENV_EXTRA:-}"          # more .env keys, KEY=VALUE separated by ';' (the server scripts' setting)
 RERUN="${RERUN:-}"                          # yes: the host already requires rointa/* and is installed over again
@@ -222,7 +223,8 @@ The answers (asked when not given; --yes takes the defaults):
                                                global one, when there), and checked with GitHub before anything is read
   --estate=PATH            ESTATE_DIR          dev: the estate's folder (default: the one holding this installer, else a
                                                path repository the host has already)
-  --constraint=C           ROINTA_CONSTRAINT   prod: the release, $PROD_CONSTRAINT or a tag (dev: $DEV_CONSTRAINT)
+  --constraint=C           ROINTA_CONSTRAINT   the estate's release, a constraint or a tag; asked, offering ^ the newest
+                                               tag of the app's package (prod: on GitHub; dev: in the estate's folder)
   --from=PATH              FROM_DIR            the old host (after a Laravel upgrade): its .env, auth.json, public/brand
                                                and packages carried into this one; it is never written to
   --carry-data | --no-carry-data  CARRY_DATA   --from: storage/app and the SQLite database too (asked: yes)
@@ -1152,44 +1154,6 @@ estate_from() {
         if [ -f "$(to_unix "$url")/air/composer.json" ]; then printf '%s\n' "$url"; break; fi
     done
 }
-if [ "$HOST_MODE" = dev ]; then
-    # The estate holding this installer (Repos/installer/install.sh), else a path repository the host already has.
-    DEFAULT_ESTATE=$(estate_of_self)
-    [ -n "$DEFAULT_ESTATE" ] || DEFAULT_ESTATE=$(estate_from "$HOST/composer.json")
-    [ -n "$DEFAULT_ESTATE" ] || [ -z "$FROM" ] || DEFAULT_ESTATE=$(estate_from "$FROM/composer.json")
-    [ -z "$DEFAULT_ESTATE" ] || DEFAULT_ESTATE=$(native "$DEFAULT_ESTATE")
-    ask ESTATE_DIR "The estate's folder (Repos: one folder per package)" "$DEFAULT_ESTATE" --estate
-    ESTATE_DIR=$(absolute "$ESTATE_DIR")
-    [ -f "$ESTATE_DIR/air/composer.json" ] || bad "$(native "$ESTATE_DIR") holds no air/: not the estate's folder"
-    # A copy of this script (one put in the host earlier) runs what it held then: the estate's own is the current one.
-    if [ -f "$ESTATE_DIR/installer/install.sh" ] && ! cmp -s "$SELF" "$ESTATE_DIR/installer/install.sh"; then
-        bad "this copy ($(native "$SELF")) differs from the estate's installer: run bash $(native "$ESTATE_DIR")/installer/install.sh instead"
-    fi
-    ROINTA_CONSTRAINT=${ROINTA_CONSTRAINT:-$DEV_CONSTRAINT}
-    note "constraint: $ROINTA_CONSTRAINT (dev-main, aliased 0.1.x-dev)"
-else
-    # An upgrade offers the release it was installed at (a range takes the newest it allows).
-    DEFAULT_CONSTRAINT=$PROD_CONSTRAINT
-    [ "$UPGRADE" != yes ] || DEFAULT_CONSTRAINT=$(record_get constraint)
-    ask ROINTA_CONSTRAINT "The estate's release (a constraint, or a release's tag)" "${DEFAULT_CONSTRAINT:-$PROD_CONSTRAINT}" --constraint
-fi
-
-HANDOFF=no
-if [ "$HOST_MODE" = prod ] && [ "$OS" = linux ] && grep -q '^ID=ubuntu' /etc/os-release 2> /dev/null; then
-    if [ -z "$SERVER_SCRIPT" ] || [ "$UPGRADE" = yes ]; then
-        [ "$PROVISION" != yes ] || bad "--provision: $([ -z "$SERVER_SCRIPT" ] && echo "the server scripts provision a backend or a frontend, not a standalone host" || echo "an upgrade installs over a provisioned host (its server's rointa-deploy is the other way)")"
-    elif [ "$IS_ROOT" = yes ]; then
-        ask_yes_no PROVISION "Then provision this server with the estate's $SIDE server script (nginx, Redis, certificate, service...)" yes
-        HANDOFF=$PROVISION
-    elif [ "$PROVISION" = yes ]; then
-        bad "--provision: run as root (the server script provisions the whole server)"
-    fi
-fi
-[ "$HANDOFF" != yes ] || [ -z "$STOP_AFTER" ] || HANDOFF=no
-
-# ---------------------------------------------------------------------------------------------------------------------
-step "The app's script"
-# ---------------------------------------------------------------------------------------------------------------------
 # GitHub, read with the token in a header: given on curl's stdin (never its arguments, a URL or a file), or to git
 # through GIT_CONFIG_* variables of that one command (never a config file).
 github_get() {
@@ -1210,6 +1174,76 @@ github_tags() {
         GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "https://github.com/$ORG/$1.git"
     fi
 }
+# The newest vX.Y.Z among tag lines (git ls-remote's "<sha> refs/tags/<tag>", or git tag's names), as X.Y.Z.
+newest_version() { tr -d '\r' | sed -nE 's#^(.*refs/tags/)?v?([0-9]+\.[0-9]+\.[0-9]+)$#\2#p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1; }
+# The release offered: ^ the newest tag of RELEASE_REPO (the app's package, else RELEASE_REPO_FALLBACK), read from its
+# GitHub repository (prod) or its folder in the estate (dev); empty when none is read.
+RELEASE_REPO=${PACKAGE:-$RELEASE_REPO_FALLBACK}
+RELEASE=""
+newest_release() {
+    local version=""
+    if [ "$HOST_MODE" = dev ]; then
+        version=$(git -C "$ESTATE_DIR/$RELEASE_REPO" tag --list 2> /dev/null | newest_version || true)
+    elif command -v git > /dev/null 2>&1; then
+        version=$(github_tags "$RELEASE_REPO" 2> /dev/null | newest_version || true)
+    fi
+    [ -z "$version" ] || printf '^%s' "$version"
+}
+
+if [ "$HOST_MODE" = dev ]; then
+    # The estate holding this installer (Repos/installer/install.sh), else a path repository the host already has.
+    DEFAULT_ESTATE=$(estate_of_self)
+    [ -n "$DEFAULT_ESTATE" ] || DEFAULT_ESTATE=$(estate_from "$HOST/composer.json")
+    [ -n "$DEFAULT_ESTATE" ] || [ -z "$FROM" ] || DEFAULT_ESTATE=$(estate_from "$FROM/composer.json")
+    [ -z "$DEFAULT_ESTATE" ] || DEFAULT_ESTATE=$(native "$DEFAULT_ESTATE")
+    ask ESTATE_DIR "The estate's folder (Repos: one folder per package)" "$DEFAULT_ESTATE" --estate
+    ESTATE_DIR=$(absolute "$ESTATE_DIR")
+    [ -f "$ESTATE_DIR/air/composer.json" ] || bad "$(native "$ESTATE_DIR") holds no air/: not the estate's folder"
+    # A copy of this script (one put in the host earlier) runs what it held then: the estate's own is the current one.
+    if [ -f "$ESTATE_DIR/installer/install.sh" ] && ! cmp -s "$SELF" "$ESTATE_DIR/installer/install.sh"; then
+        bad "this copy ($(native "$SELF")) differs from the estate's installer: run bash $(native "$ESTATE_DIR")/installer/install.sh instead"
+    fi
+    # What installs is each folder's branch (dev-main, aliased 0.1.x-dev): the constraint only has to admit it.
+    [ -e "$ESTATE_DIR/$RELEASE_REPO/.git" ] || RELEASE_REPO=$RELEASE_REPO_FALLBACK
+    [ -n "$ROINTA_CONSTRAINT" ] || RELEASE=$(newest_release)
+    [ -n "$ROINTA_CONSTRAINT" ] || [ -n "$RELEASE" ] || warn "no vX.Y.Z tag in $(native "$ESTATE_DIR")/$RELEASE_REPO: the release is asked without a default"
+    ask ROINTA_CONSTRAINT "The estate's release (a constraint, or a release's tag${RELEASE:+; the newest in the estate: $RELEASE})" "$RELEASE" --constraint
+    note "installed from: each package's branch (dev-main, aliased 0.1.x-dev)"
+else
+    # ^ the newest release, else (an upgrade) the one recorded: a pinned release (a tag, an exact version) stays
+    # offered, a range moves up to the newest. A dry run that cannot read the tags goes on with '*'.
+    if [ -z "$ROINTA_CONSTRAINT" ]; then
+        RELEASE=$(newest_release)
+        DEFAULT_CONSTRAINT=$RELEASE
+        if [ "$UPGRADE" = yes ]; then
+            RECORDED=$(record_get constraint)
+            [ -z "$RECORDED" ] || note "installed at: $RECORDED"
+            if [ -n "$RECORDED" ] && { [ -z "$RELEASE" ] || ! [[ "$RECORDED" =~ ^[\^~] ]]; }; then DEFAULT_CONSTRAINT=$RECORDED; fi
+        fi
+        if [ -z "$RELEASE" ]; then
+            warn "the newest release of github.com/$ORG/$RELEASE_REPO was not read (the token's access, git, or the network)"
+            [ -n "$DEFAULT_CONSTRAINT" ] || [ "$DRY_RUN" != yes ] || DEFAULT_CONSTRAINT='*'
+        fi
+    fi
+    ask ROINTA_CONSTRAINT "The estate's release (a constraint, or a release's tag${RELEASE:+; the newest: $RELEASE})" "${DEFAULT_CONSTRAINT:-}" --constraint
+fi
+
+HANDOFF=no
+if [ "$HOST_MODE" = prod ] && [ "$OS" = linux ] && grep -q '^ID=ubuntu' /etc/os-release 2> /dev/null; then
+    if [ -z "$SERVER_SCRIPT" ] || [ "$UPGRADE" = yes ]; then
+        [ "$PROVISION" != yes ] || bad "--provision: $([ -z "$SERVER_SCRIPT" ] && echo "the server scripts provision a backend or a frontend, not a standalone host" || echo "an upgrade installs over a provisioned host (its server's rointa-deploy is the other way)")"
+    elif [ "$IS_ROOT" = yes ]; then
+        ask_yes_no PROVISION "Then provision this server with the estate's $SIDE server script (nginx, Redis, certificate, service...)" yes
+        HANDOFF=$PROVISION
+    elif [ "$PROVISION" = yes ]; then
+        bad "--provision: run as root (the server script provisions the whole server)"
+    fi
+fi
+[ "$HANDOFF" != yes ] || [ -z "$STOP_AFTER" ] || HANDOFF=no
+
+# ---------------------------------------------------------------------------------------------------------------------
+step "The app's script"
+# ---------------------------------------------------------------------------------------------------------------------
 # The release's tag for a constraint: a tag named as given, else the highest tag the constraint takes (^ ~ * x >= <
 # and their combinations: a space or a comma for and, || for or); a branch constraint (dev-main, 0.1.x-dev) its branch.
 pick_ref() {

@@ -2,6 +2,17 @@
 
 ## 2026-12-08: environments, and a server that asks
 
+- **The estate's release is read, not fixed.** The installer no longer carries a constraint (it was `^0.1.10` for prod,
+  `^0.1.5` for dev). It offers `^` the newest `vX.Y.Z` tag of the app's package (else `air`'s):
+  - prod: read from GitHub with the token (`git ls-remote`);
+  - dev: read from the package's folder in the estate, and now asked in dev too.
+
+  Enter keeps the offer; an answer (a constraint or a tag) or `--constraint` overrides it. An upgrade keeps a pinned
+  release it recorded (a tag, an exact version) and moves a recorded range up to the newest. A dry run that cannot read
+  the tags goes on with `*`.
+- The packages now require each other at `^0.1.17` (it was `^0.1.5`). A dependency conflict therefore fails the install
+  with Composer's reason, instead of quietly installing an older estate package. That fallback is how a kx-ora install
+  got x-access v0.1.6 and stopped on `Registry::shapeUsing()`.
 - **`--environment`** (`APP_ENVIRONMENT`), asked after the mode:
   - prod: `production` (default) or `staging`;
   - dev: `local` (default) or `testing`.
