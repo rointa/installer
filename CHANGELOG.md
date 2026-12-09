@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-08: environments, and a server that asks
+
+- **`--environment`** (`APP_ENVIRONMENT`), asked after the mode:
+  - prod: `production` (default) or `staging`;
+  - dev: `local` (default) or `testing`.
+
+  The choice is written as `APP_ENV`, kept in `.rointa-install` (an upgrade offers it again), and passed to the app's
+  script as `ROINTA_ENVIRONMENT`.
+- **The standard scripts:**
+  - Production refuses `--demo` and `--testing`.
+  - The other environments ask about testing mode (default: yes in local and testing, no in staging) and about the
+    demo rows (default: yes). `--no-demo` is new.
+  - The backend hands off `APP_ENVIRONMENT`, `SEED_DEMO` and `TESTING_MODE`; the frontend hands off
+    `APP_ENVIRONMENT` and `TESTING_MODE`.
+- **The hand-off:**
+  - An empty value is no longer handed off, so the server script asks it (a missing `REVERB_APP_KEY`, for example).
+  - `--yes` hands off `ASK=no`, so the server script asks nothing.
+
 ## 2026-12-06: standalone hosts, artisan commands, the token first, upgrades
 
 - **Standalone side:** `--side=standalone` puts both sides on one host: the blank React kit, requiring

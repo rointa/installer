@@ -155,6 +155,7 @@ imagick swoole"
 # ---------------------------------------------------------------------------------------------------------------------
 HOST_SIDE="${HOST_SIDE:-}"                  # backend | frontend | standalone (asked; default: the host's, or its folder's name)
 HOST_MODE="${HOST_MODE:-}"                  # dev | prod
+APP_ENVIRONMENT="${APP_ENVIRONMENT:-}"      # prod: production | staging; dev: local | testing (APP_ENV; asked: production / local)
 APP="${APP:-}"                              # the app: its name (nexus: kx-nexus / ko-nexus), its package's, or <org>/<name>
 GITHUB_ORG="${GITHUB_ORG:-}"                # prod: the GitHub organization holding the estate's repositories (default: rointa)
 UPGRADE="${UPGRADE:-}"                      # yes: an installed host, a new release installed over it (its record's answers)
@@ -184,7 +185,7 @@ DRY_RUN="${DRY_RUN:-no}"
 # runs a copy of it (ROINTA_INSTALLER_SOURCE: the package's own file, for the dev estate holding it).
 INSTALLER_COMMAND="${ROINTA_INSTALLER_COMMAND:-}"
 INSTALLER_SOURCE="${ROINTA_INSTALLER_SOURCE:-}"
-export -n HOST_SIDE HOST_MODE APP GITHUB_ORG UPGRADE INSTALL_PREREQUISITES APP_SCRIPT HOST_DIR CREATE_HOST FROM_DIR ESTATE_DIR \
+export -n HOST_SIDE HOST_MODE APP_ENVIRONMENT APP GITHUB_ORG UPGRADE INSTALL_PREREQUISITES APP_SCRIPT HOST_DIR CREATE_HOST FROM_DIR ESTATE_DIR \
     ROINTA_CONSTRAINT GITHUB_TOKEN APP_ENV_EXTRA RERUN CARRY_DATA CARRY_PACKAGES PROVISION HOSTS_ENTRY PHP_BIN COMPOSER_BIN \
     NODE_DIR LOG_FILE STOP_AFTER PREREQUISITES_ONLY ASSUME_YES DRY_RUN ROINTA_INSTALLER_COMMAND ROINTA_INSTALLER_SOURCE 2> /dev/null || true
 
@@ -214,6 +215,8 @@ The answers (asked when not given; --yes takes the defaults):
   --script=PATH|URL        APP_SCRIPT          the app's install script instead (else dev: <estate>/<package>/$APP_SCRIPT_PATH,
                                                prod: fetched from github.com/<org>/<package> at the release's tag)
   --mode=dev|prod          HOST_MODE           dev: the estate's folders, symlinked; prod: github.com/<org>
+  --environment=NAME       APP_ENVIRONMENT     APP_ENV: prod production (default) or staging (the demo rows and testing mode
+                                               offered); dev local (default) or testing
   --github-org=NAME        GITHUB_ORG          prod: the organization holding the estate's repositories ($DEFAULT_ORG)
                            GITHUB_TOKEN        prod: asked first, hidden (empty: the host's auth.json, else Composer's
                                                global one, when there), and checked with GitHub before anything is read
@@ -294,7 +297,7 @@ EOF
 # ---------------------------------------------------------------------------------------------------------------------
 # Arguments: this script's own, two words (the app, then the host), the rest the app's (in order)
 # ---------------------------------------------------------------------------------------------------------------------
-VALUE_OPTIONS=" --mode --app --script --host --side --from --estate --constraint --env --set --php --composer --node-dir --log --stop-after --github-org "
+VALUE_OPTIONS=" --mode --environment --app --script --host --side --from --estate --constraint --env --set --php --composer --node-dir --log --stop-after --github-org "
 APP_ARGS=()
 EXTRA_ARGS=""
 SHOW_HELP=no
@@ -314,6 +317,7 @@ while [ $# -gt 0 ]; do
     fi
     case "$option" in
         --mode) HOST_MODE=$value ;;
+        --environment) APP_ENVIRONMENT=$value ;;
         --app) APP=$value ;;
         --script) APP_SCRIPT=$value ;;
         --host) HOST_DIR=$value ;;
@@ -1045,6 +1049,12 @@ DEFAULT_MODE=dev
 [ "$OS" != linux ] || [ "$IS_ROOT" != yes ] || DEFAULT_MODE=prod
 ask HOST_MODE "Mode: dev (the estate's folders, symlinked) or prod (github.com/$ORG)" "$DEFAULT_MODE" --mode
 case "$HOST_MODE" in dev | prod) ;; *) bad "--mode=$HOST_MODE: dev or prod" ;; esac
+# The environment (APP_ENV): what the app's script seeds and turns on, and the server script's (production or staging).
+if [ "$HOST_MODE" = prod ]; then ENVIRONMENTS="production staging"; else ENVIRONMENTS="local testing"; fi
+DEFAULT_ENVIRONMENT=${ENVIRONMENTS%% *}
+[ "$UPGRADE" != yes ] || [ -z "$(record_get environment)" ] || DEFAULT_ENVIRONMENT=$(record_get environment)
+ask APP_ENVIRONMENT "Environment: ${ENVIRONMENTS// / or }" "$DEFAULT_ENVIRONMENT" --environment
+[[ " $ENVIRONMENTS " == *" $APP_ENVIRONMENT "* ]] || bad "--environment=$APP_ENVIRONMENT: ${ENVIRONMENTS// / or } in $HOST_MODE mode"
 
 # The token (prod), asked before anything is read with it, never shown: GITHUB_TOKEN, else asked (hidden; empty takes
 # the one this host's auth.json holds, else the old host's, else Composer's global one), then checked with GitHub.
@@ -1362,7 +1372,7 @@ installer_args() {
 # configure: the answers, checked, kept in ROINTA_STATE; install.sh's lines in ROINTA_REPORT
 # ---------------------------------------------------------------------------------------------------------------------
 if [ "$COMMAND" = configure ]; then
-    APP_URL="" FRONTEND_URL="" TESTING_MODE="" DEMO=no NAME_GIVEN="" LOCALES_GIVEN="" INSTALL_WITHOUT="" INSTALLER_ARGS="" SKIP_ESTATE=no
+    APP_URL="" FRONTEND_URL="" TESTING_MODE="" DEMO="" NAME_GIVEN="" LOCALES_GIVEN="" INSTALL_WITHOUT="" INSTALLER_ARGS="" SKIP_ESTATE=no
     VALUE_OPTIONS=" --url --frontend-url --name --locales --without --installer-args "
     while [ $# -gt 0 ]; do
         arg=$1
@@ -1383,6 +1393,7 @@ if [ "$COMMAND" = configure ]; then
             --testing) TESTING_MODE=yes ;;
             --no-testing) TESTING_MODE=no ;;
             --demo) DEMO=yes ;;
+            --no-demo) DEMO=no ;;
             --skip-estate) SKIP_ESTATE=yes ;;
             # A standalone host: the frontend's options are its script's.
             --backend | --backend-env | --realtime-key | --octane | --herd | --no-herd | --build | --no-build)
@@ -1410,14 +1421,22 @@ if [ "$COMMAND" = configure ]; then
     FRONTEND_URL=${FRONTEND_URL%/}
     valid_url "$APP_URL" || bad "APP_URL=$APP_URL: an http(s) address"
     valid_url "$FRONTEND_URL" || bad "FRONTEND_URL=$FRONTEND_URL: an http(s) address"
-    if [ "$ROINTA_MODE" = dev ]; then
-        # Installed over (--rerun, --upgrade): the host's own choice is the default.
-        DEFAULT_TESTING=yes
-        case "$(env_get "$ROINTA_DEFAULTS_ENV" X_TESTING_MODE)" in false | 0) DEFAULT_TESTING=no ;; esac
-        ask_yes_no TESTING_MODE "Testing mode (providers without live keys faked; the doctor warns instead of failing)" "$DEFAULT_TESTING"
-    else
-        [ "$TESTING_MODE" != yes ] || bad "--testing is for dev hosts (refused in production)"
+    # The environment (install.sh --environment): production seeds the app's rows only and fakes nothing; staging, local
+    # and testing offer the demo rows and testing mode.
+    ENVIRONMENT=${ROINTA_ENVIRONMENT:-}
+    [ -n "$ENVIRONMENT" ] || { [ "$ROINTA_MODE" = dev ] && ENVIRONMENT=local || ENVIRONMENT=production; }
+    if [ "$ENVIRONMENT" = production ]; then
+        [ "$TESTING_MODE" != yes ] || bad "--testing is refused in production (--environment=staging)"
+        [ "$DEMO" != yes ] || bad "--demo is refused in production: the demo admin's password is known (--environment=staging)"
         TESTING_MODE=no
+        DEMO=no
+    else
+        # Installed over (--rerun, --upgrade): the host's own choice is the default; a staging server fakes nothing unless asked.
+        DEFAULT_TESTING=yes
+        [ "$ENVIRONMENT" != staging ] || DEFAULT_TESTING=no
+        case "$(env_get "$ROINTA_DEFAULTS_ENV" X_TESTING_MODE)" in false | 0) DEFAULT_TESTING=no ;; true | 1) DEFAULT_TESTING=yes ;; esac
+        ask_yes_no TESTING_MODE "Testing mode (providers without live keys faked; the doctor warns instead of failing)" "$DEFAULT_TESTING"
+        ask_yes_no DEMO "Seed the demo rows too (sample content; the demo admin's password is known)" yes
     fi
 
     installer_args
@@ -1426,6 +1445,7 @@ if [ "$COMMAND" = configure ]; then
     done
 
     report "require rointa/$APP:$ROINTA_CONSTRAINT"
+    report "env APP_ENV=$ENVIRONMENT"
     report "env APP_URL=$APP_URL"
     report "env FRONTEND_URL=$FRONTEND_URL"
     [ -z "$NAME_GIVEN" ] || report "extra ${ENV_PREFIX}_NAME=$NAME_GIVEN"
@@ -1434,7 +1454,11 @@ if [ "$COMMAND" = configure ]; then
     report "handoff API_DOMAIN=$(url_host "$APP_URL")"
     report "handoff FRONT_DOMAIN=$(url_host "$FRONTEND_URL")"
     report "handoff APP_NAME=${TITLE_GIVEN:-$TITLE}"
+    report "handoff APP_ENVIRONMENT=$ENVIRONMENT"
+    report "handoff SEED_DEMO=$DEMO"
+    report "handoff TESTING_MODE=$TESTING_MODE"
     report "show ${ENV_PREFIX}_"
+    report "plan APP_ENV:   $ENVIRONMENT (demo rows: $DEMO, testing mode: $TESTING_MODE)"
     report "plan APP_URL:   $APP_URL"
     [ "$STANDALONE" = yes ] || report "plan FRONTEND:  $FRONTEND_URL"
     [ "$ROINTA_HANDOFF" = yes ] || report "plan installer: php artisan $APP:install ${INSTALL_ARGS[*]}"
@@ -1686,14 +1710,18 @@ if [ "$COMMAND" = configure ]; then
     BACKEND_URL=${BACKEND_URL%/}
     valid_url "$APP_URL" || bad "APP_URL=$APP_URL: an http(s) address"
     valid_url "$BACKEND_URL" && [[ "$BACKEND_URL" == */api/v1 ]] || bad "--backend=$BACKEND_URL: the backend's http(s) address ending in /api/v1"
-    if [ "$ROINTA_MODE" = dev ]; then
+    # The environment (install.sh --environment): testing mode on offer everywhere but production.
+    ENVIRONMENT=${ROINTA_ENVIRONMENT:-}
+    [ -n "$ENVIRONMENT" ] || { [ "$ROINTA_MODE" = dev ] && ENVIRONMENT=local || ENVIRONMENT=production; }
+    if [ "$ENVIRONMENT" != production ]; then
         DEFAULT_TESTING=yes
-        [ -z "$BACKEND_ENV" ] || case "$(env_get "$BACKEND_ENV" X_TESTING_MODE)" in true | 1) ;; *) DEFAULT_TESTING=no ;; esac
+        [ "$ENVIRONMENT" != staging ] || DEFAULT_TESTING=no
+        [ -z "$BACKEND_ENV" ] || case "$(env_get "$BACKEND_ENV" X_TESTING_MODE)" in true | 1) DEFAULT_TESTING=yes ;; *) DEFAULT_TESTING=no ;; esac
         # Installed over (--rerun, --upgrade): the host's own choice.
         case "$(env_get "$ROINTA_DEFAULTS_ENV" O_BASES_TESTING_MODE)" in false | 0) DEFAULT_TESTING=no ;; true | 1) DEFAULT_TESTING=yes ;; esac
         ask_yes_no TESTING_MODE "Testing mode (a \"Testing mode\" banner: for a backend installed with --testing)" "$DEFAULT_TESTING"
     else
-        [ "$TESTING_MODE" != yes ] || bad "--testing is for dev hosts (refused in production)"
+        [ "$TESTING_MODE" != yes ] || bad "--testing is refused in production (--environment=staging)"
         TESTING_MODE=no
     fi
     ask_yes_no BUILD "Build the assets at the end (npm run build)" yes
@@ -1736,6 +1764,7 @@ if [ "$COMMAND" = configure ]; then
     done
 
     for entry in "${REQUIRES[@]}"; do report "require $entry"; done
+    report "env APP_ENV=$ENVIRONMENT"
     report "env APP_URL=$APP_URL"
     report "env BACKEND_API_URL=$BACKEND_URL"
     [ -z "$NAME_GIVEN" ] || report "extra ${ENV_PREFIX}_NAME=$NAME_GIVEN"
@@ -1749,6 +1778,8 @@ if [ "$COMMAND" = configure ]; then
     report "handoff API_SCHEME=$(url_scheme "$BACKEND_URL")"
     report "handoff REVERB_APP_KEY=$REVERB_APP_KEY"
     report "handoff APP_NAME=${TITLE_GIVEN:-$TITLE}"
+    report "handoff APP_ENVIRONMENT=$ENVIRONMENT"
+    report "handoff TESTING_MODE=$TESTING_MODE"
     report "show ${ENV_PREFIX}_"
     [ "$STANDALONE" = yes ] || report "plan APP_URL:   $APP_URL"
     report "plan backend:   $BACKEND_URL$([ "$STANDALONE" = yes ] && echo ' (this host)')"
@@ -1888,7 +1919,7 @@ DUMP_ARGS=()
 [ "$HOST_MODE" != prod ] || DUMP_ARGS+=(--no-dev --optimize)
 STANDALONE=no
 [ "$SIDE" != standalone ] || STANDALONE=yes
-export ROINTA_CONTRACT=$CONTRACT ROINTA_MODE=$HOST_MODE ROINTA_HOST=$HOST ROINTA_NAME=$NAME \
+export ROINTA_CONTRACT=$CONTRACT ROINTA_MODE=$HOST_MODE ROINTA_ENVIRONMENT=$APP_ENVIRONMENT ROINTA_HOST=$HOST ROINTA_NAME=$NAME \
     ROINTA_OS=$OS ROINTA_ESTATE=${ESTATE_DIR:-} ROINTA_CONSTRAINT=$ROINTA_CONSTRAINT ROINTA_PHP=$PHP \
     ROINTA_COMPOSER ROINTA_NODE=$NODE ROINTA_UPDATE_ARGS="${UPDATE_ARGS[*]}" ROINTA_DUMP_ARGS="${DUMP_ARGS[*]}" ROINTA_FROM=$FROM \
     ROINTA_DEFAULTS_ENV=$DEFAULTS_ENV ROINTA_ENV_EXTRA=$APP_ENV_EXTRA ROINTA_RERUN=$RERUN ROINTA_HANDOFF=$HANDOFF ROINTA_STOP_AFTER=$STOP_AFTER \
@@ -2128,6 +2159,8 @@ HANDOFF_PAIRS=()
 while IFS= read -r entry; do
     [ -n "$entry" ] || continue
     check_pair "$entry" "the app's handoff line"
+    # An empty value is not handed off: the server script asks it on a terminal (or keeps its own default).
+    [ -n "${entry#*=}" ] || continue
     HANDOFF_PAIRS+=("$entry")
 done < <(reported handoff)
 # (read loops, not mapfile: macOS' bash is 3.2)
@@ -2443,6 +2476,7 @@ if [ -z "$STOPPED" ] && [ "$DRY_RUN" != yes ]; then
         echo "contract=$CONTRACT"
         echo "side=$SIDE"
         echo "mode=$HOST_MODE"
+        echo "environment=$APP_ENVIRONMENT"
         echo "app=${PACKAGE#k[xo]-}"
         echo "packages=${PART_PACKAGES[*]}"
         echo "constraint=$ROINTA_CONSTRAINT"
@@ -2458,7 +2492,7 @@ if [ -z "$STOPPED" ] && [ "$HANDOFF" = yes ]; then
     [ "$DRY_RUN" = yes ] || [ -f "$HOST/$SERVER_SCRIPT" ] || die "$SERVER_SCRIPT is not in this release's vendor"
     # ROINTA_RESOLVED: composer.lock was just resolved with every package the server script requires: none again there.
     run env APP_PACKAGE="$PACKAGE" APP_DIR="$HOST" ROINTA_CONSTRAINT="$ROINTA_CONSTRAINT" GITHUB_TOKEN="$GITHUB_TOKEN" \
-        ROINTA_RESOLVED=yes APP_ENV_EXTRA="$ENV_EXTRA_ALL" ${HANDOFF_PAIRS[@]+"${HANDOFF_PAIRS[@]}"} bash "$HOST/$SERVER_SCRIPT"
+        ROINTA_RESOLVED=yes ASK="$([ "$ASSUME_YES" = yes ] && echo no || echo auto)" APP_ENV_EXTRA="$ENV_EXTRA_ALL" ${HANDOFF_PAIRS[@]+"${HANDOFF_PAIRS[@]}"} bash "$HOST/$SERVER_SCRIPT"
 fi
 CHANGED=finished
 

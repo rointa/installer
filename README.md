@@ -136,6 +136,19 @@ sudo bash /tmp/install.sh nexus /var/www/back-nexus --mode=prod \
     --url=https://api.example.com --frontend-url=https://example.com
 ```
 
+The server script then asks, on the terminal, each of its own settings the installer did not hand off. Enter keeps
+the value shown, and `-` leaves it empty. It asks for:
+
+- the certificate's email;
+- the other server's addresses;
+- the super admin (a password is generated when none is given, and shown once);
+- the time zone, swap and ffmpeg;
+- the CDN and the certificate method;
+- the WAL archive's bucket.
+
+With `--yes` it asks nothing and keeps its defaults. Set the backend up first, then the frontend: the backend's last
+lines give the `REVERB_APP_KEY` the frontend asks for.
+
 ### The GitHub token (prod)
 
 Asked right after the mode, before anything is read from GitHub, hidden. Pressing enter takes the token already
@@ -161,6 +174,7 @@ is also an environment variable, and `--yes` takes the defaults.
 | `--create`, `--no-create` | `CREATE_HOST` | a missing or empty host: made with the side's kit (asked: yes) |
 | `--script=PATH\|URL` | `APP_SCRIPT` | the app's install script, instead of the one found |
 | `--mode=dev\|prod` | `HOST_MODE` | dev: the estate's folders, symlinked; prod: github.com/rointa (default: prod as root on Linux, else dev) |
+| `--environment=NAME` | `APP_ENVIRONMENT` | `APP_ENV`. prod: `production` (default) or `staging`; dev: `local` (default) or `testing`. Production seeds the app's own rows and fakes nothing (`--demo` and `--testing` refused); the others ask about demo rows and testing mode. Handed off to the server script |
 | `--github-org=NAME`, `<org>/<app>` | `GITHUB_ORG` | prod: the organization holding the repositories (default `rointa`; the Composer packages stay `rointa/*`) |
 | `--estate=PATH` | `ESTATE_DIR` | dev: the estate's folder (default: the one holding this installer, else a `<folder>/*` path repository the host already has) |
 | `--constraint=C` | `ROINTA_CONSTRAINT` | prod: the release, `^0.1.10` or a tag (dev: `^0.1.5`) |
