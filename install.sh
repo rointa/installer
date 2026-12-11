@@ -44,14 +44,16 @@
 #      public/brand, and when chosen storage/app and the SQLite database; then the app's values and --env's;
 #   6. composer.json: the estate's access (dev: one symlinked path repository `<estate>/*`, minimum-stability dev with
 #      prefer-stable; prod: one VCS repository per package the app lists, `composer config --auth` for the token: the
-#      host's auth.json, 0600, never composer.json or a URL), and with --from the old host's own packages. Each edit
+#      host's auth.json, 0600, never composer.json or a URL, for the run only: removed once it is through unless
+#      --keep-token), and with --from the old host's own packages. Each edit
 #      through `composer config`, and only what is missing: a repository already there, under any name, stays;
 #   7. the app's install: its requires, the ONE `composer update`, then its installer (with the hand-off, the
 #      resolution only: the server script runs the installer). Standalone: both sides' requires, the one update, the
 #      backend's installer, then the frontend's;
 #   8. prod, on Ubuntu, as root, when chosen: the hand-off to the estate's server script from the host's vendor (the
-#      release just installed), with APP_PACKAGE, APP_DIR, ROINTA_CONSTRAINT, GITHUB_TOKEN, APP_ENV_EXTRA and the app's
-#      own values (its domains...); without it, the summary gives its command;
+#      release just installed), with APP_PACKAGE, APP_DIR, ROINTA_CONSTRAINT, GITHUB_TOKEN, KEEP_GITHUB_TOKEN,
+#      ALERT_EMAIL (--alert-email), APP_ENV_EXTRA and the app's own values (its domains...); without it, the summary
+#      gives its command;
 #   9. dev on Windows with Herd: the site's name in Windows' hosts file, which Herd writes for the sites it knows only
 #      (asked: yes; Windows asks for an administrator);
 #  10. the host's record, `.rointa-install` (its side, mode, app, release, org, estate; nothing secret), which --upgrade
@@ -176,6 +178,10 @@ RERUN="${RERUN:-}"                          # yes: the host already requires roi
 CARRY_DATA="${CARRY_DATA:-}"                # --from: yes | no, storage/app and the SQLite database (asked; yes)
 CARRY_PACKAGES="${CARRY_PACKAGES:-yes}"     # --from: yes | no, the old composer.json's own packages required again
 PROVISION="${PROVISION:-}"                  # prod on Ubuntu as root: yes | no, the hand-off to the server script (asked; yes)
+KEEP_TOKEN="${KEEP_TOKEN:-no}"              # prod: yes keeps the GitHub token in the host's auth.json after the run (and on
+                                            # the server: KEEP_GITHUB_TOKEN=yes); no (default): removed once the run is through
+ALERT_EMAIL="${ALERT_EMAIL:-}"              # prod, the hand-off: who the server's alerts go to (the server script's ALERT_EMAIL);
+                                            # a placeholder (your@example.com) is refused
 HOSTS_ENTRY="${HOSTS_ENTRY:-}"              # dev on Windows with Herd: yes | no, the site's name in the hosts file (asked; yes)
 PHP_BIN="${PHP_BIN:-}"                      # the PHP to use (else Herd's 8.5 / 8.4, else `php` on the PATH)
 COMPOSER_BIN="${COMPOSER_BIN:-}"            # Composer (a composer.phar is run with that PHP; a .bat shim never)
@@ -191,7 +197,8 @@ INSTALLER_COMMAND="${ROINTA_INSTALLER_COMMAND:-}"
 INSTALLER_SOURCE="${ROINTA_INSTALLER_SOURCE:-}"
 export -n HOST_SIDE HOST_MODE APP_ENVIRONMENT APP GITHUB_ORG UPGRADE INSTALL_PREREQUISITES APP_SCRIPT HOST_DIR CREATE_HOST FROM_DIR ESTATE_DIR \
     ROINTA_CONSTRAINT GITHUB_TOKEN APP_ENV_EXTRA RERUN CARRY_DATA CARRY_PACKAGES PROVISION HOSTS_ENTRY PHP_BIN COMPOSER_BIN \
-    NODE_DIR LOG_FILE STOP_AFTER PREREQUISITES_ONLY ASSUME_YES DRY_RUN ROINTA_INSTALLER_COMMAND ROINTA_INSTALLER_SOURCE 2> /dev/null || true
+    NODE_DIR LOG_FILE STOP_AFTER PREREQUISITES_ONLY ASSUME_YES DRY_RUN ROINTA_INSTALLER_COMMAND ROINTA_INSTALLER_SOURCE \
+    KEEP_TOKEN ALERT_EMAIL 2> /dev/null || true
 
 usage() {
     cat <<EOF
@@ -238,6 +245,11 @@ The answers (asked when not given; --yes takes the defaults):
   --provision | --no-provision    PROVISION    prod on Ubuntu as root: hand off to the server script (asked: yes; not
                                                for a standalone host, nor an upgrade)
   --hosts-entry | --no-hosts-entry HOSTS_ENTRY dev on Windows with Herd: the site's name in the hosts file (asked: yes)
+  --keep-token             KEEP_TOKEN=yes      prod: the GitHub token stays in the host's auth.json after the run (and on
+                                               the server, KEEP_GITHUB_TOKEN=yes); by default it is removed once the run
+                                               is through, and the server's rointa-deploy asks for one
+  --alert-email=ADDRESS    ALERT_EMAIL         prod, the hand-off: who the server's alerts (rointa-health) are mailed to;
+                                               a placeholder (your@example.com) is refused
   --env=KEY=VALUE (repeatable)  APP_ENV_EXTRA  any .env key, before the installer (KEY=VALUE;KEY=VALUE in the variable);
                                                --set=KEY=VALUE the same (artisan takes every --env* option as its own)
 
@@ -302,7 +314,7 @@ EOF
 # ---------------------------------------------------------------------------------------------------------------------
 # Arguments: this script's own, two words (the app, then the host), the rest the app's (in order)
 # ---------------------------------------------------------------------------------------------------------------------
-VALUE_OPTIONS=" --mode --environment --app --script --host --side --from --estate --constraint --env --set --php --composer --node-dir --log --stop-after --github-org "
+VALUE_OPTIONS=" --mode --environment --app --script --host --side --from --estate --constraint --env --set --php --composer --node-dir --log --stop-after --github-org --alert-email "
 APP_ARGS=()
 EXTRA_ARGS=""
 SHOW_HELP=no
@@ -350,6 +362,8 @@ while [ $# -gt 0 ]; do
         --no-provision) PROVISION=no ;;
         --hosts-entry) HOSTS_ENTRY=yes ;;
         --no-hosts-entry) HOSTS_ENTRY=no ;;
+        --keep-token) KEEP_TOKEN=yes ;;
+        --alert-email) ALERT_EMAIL=$value ;;
         --prerequisites-only) PREREQUISITES_ONLY=yes ;;
         --yes | -y) ASSUME_YES=yes ;;
         --dry-run) DRY_RUN=yes ;;
@@ -369,6 +383,16 @@ case "$STOP_AFTER" in "" | composer | update) ;; *) echo "ERROR: --stop-after=$S
 case "$HOST_SIDE" in "" | backend | frontend | standalone) ;; *) echo "ERROR: --side=$HOST_SIDE: backend, frontend or standalone" >&2; exit 2 ;; esac
 case "$UPGRADE" in "" | no) UPGRADE=no ;; yes) RERUN=yes ;; *) echo "ERROR: UPGRADE=$UPGRADE: yes or no" >&2; exit 2 ;; esac
 case "$INSTALL_PREREQUISITES" in "" | yes | no) ;; *) echo "ERROR: INSTALL_PREREQUISITES=$INSTALL_PREREQUISITES: yes or no" >&2; exit 2 ;; esac
+case "$KEEP_TOKEN" in yes | no) ;; *) echo "ERROR: KEEP_TOKEN=$KEEP_TOKEN: yes or no" >&2; exit 2 ;; esac
+# The alerts' address: a real one, the server script's own rule (a placeholder takes every alert nowhere, unnoticed).
+ALERT_EMAIL=${ALERT_EMAIL//[[:space:]]/}
+if [ -n "$ALERT_EMAIL" ]; then
+    [[ "$ALERT_EMAIL" =~ ^[^@,\'\"\\]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "ERROR: --alert-email=${ALERT_EMAIL:0:60}: one email address" >&2; exit 2; }
+    if [[ "$(printf '%s' "$ALERT_EMAIL" | tr '[:upper:]' '[:lower:]')" =~ (@|\.)example\.(com|org|net)$|^(your|you|user|admin|test)@(domain|email|mail)\.|@localhost$|\.(test|invalid|example)$ ]]; then
+        echo "ERROR: --alert-email=$ALERT_EMAIL: a placeholder, not an address anyone reads (alerts would go nowhere)" >&2
+        exit 2
+    fi
+fi
 # The app as <org>/<name>: its repositories' organization with it.
 if [[ "$APP" == */* ]]; then
     [ -z "$GITHUB_ORG" ] || [ "$GITHUB_ORG" = "${APP%%/*}" ] || { echo "ERROR: --app=$APP and --github-org=$GITHUB_ORG name two organizations" >&2; exit 2; }
@@ -2534,10 +2558,40 @@ if [ -z "$STOPPED" ] && [ "$HANDOFF" = yes ]; then
     step "The server script: provisioning, then the app's install (APP_PACKAGE=$PACKAGE)"
     [ "$DRY_RUN" = yes ] || [ -f "$HOST/$SERVER_SCRIPT" ] || die "$SERVER_SCRIPT is not in this release's vendor"
     # ROINTA_RESOLVED: composer.lock was just resolved with every package the server script requires: none again there.
+    # KEEP_GITHUB_TOKEN: the server script keeps no token unless --keep-token (and removes the host's auth.json one).
     run env APP_PACKAGE="$PACKAGE" APP_DIR="$HOST" ROINTA_CONSTRAINT="$ROINTA_CONSTRAINT" GITHUB_TOKEN="$GITHUB_TOKEN" \
+        KEEP_GITHUB_TOKEN="$KEEP_TOKEN" ${ALERT_EMAIL:+"ALERT_EMAIL=$ALERT_EMAIL"} \
         ROINTA_RESOLVED=yes ASK="$([ "$ASSUME_YES" = yes ] && echo no || echo auto)" APP_ENV_EXTRA="$ENV_EXTRA_ALL" ${HANDOFF_PAIRS[@]+"${HANDOFF_PAIRS[@]}"} bash "$HOST/$SERVER_SCRIPT"
 fi
 CHANGED=finished
+
+# prod: the GitHub token is the run's only. The host's auth.json held it for the run's Composer (and the app's script);
+# once the run is through it is removed (the file too when nothing else is left in it), so a host copied, backed up or
+# broken into carries no token that reads the organization's repositories. --keep-token (KEEP_TOKEN=yes) keeps it; a run
+# stopped early (--stop-after) keeps it for the run that finishes it. An upgrade asks for the token again.
+if [ "$HOST_MODE" = prod ] && [ "$KEEP_TOKEN" != yes ] && [ -z "$STOPPED" ] && [ -f "$HOST/auth.json" ]; then
+    if [ "$DRY_RUN" = yes ]; then
+        note "would remove the GitHub token from $(native "$HOST/auth.json")"
+    elif FORGOTTEN=$(php_code "$(native "$HOST/auth.json")" <<'PHP'
+<?php
+$file = $argv[1];
+$auth = json_decode((string) file_get_contents($file), true);
+if (! is_array($auth) || ! isset($auth['github-oauth']['github.com'])) { echo 'none'; exit; }
+unset($auth['github-oauth']['github.com']);
+if ($auth['github-oauth'] === []) unset($auth['github-oauth']);
+if ($auth === []) { unlink($file); echo 'file'; exit; }
+file_put_contents($file, json_encode($auth, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)."\n");
+echo 'key';
+PHP
+); then
+        case "$FORGOTTEN" in
+            file) note "the GitHub token removed: $(native "$HOST/auth.json") deleted (it held nothing else; --keep-token keeps it)" ;;
+            key) note "the GitHub token removed from $(native "$HOST/auth.json") (--keep-token keeps it)" ;;
+        esac
+    else
+        warn "the GitHub token could not be removed from $(native "$HOST/auth.json"): remove its github-oauth entry by hand"
+    fi
+fi
 
 if [ -n "$HOSTS_SITE" ] && [ -z "$STOPPED" ]; then
     step "Windows' hosts file: $HOSTS_SITE"
@@ -2614,6 +2668,7 @@ else
         note "  provision the server with the estate's script, which finds this host and finishes the install:"
         note "  sudo APP_PACKAGE=$PACKAGE APP_DIR=$HOST${shown_pairs} \\"
         note "    ROINTA_CONSTRAINT='$ROINTA_CONSTRAINT' GITHUB_TOKEN=... APP_ENV_EXTRA='$(mask "$ENV_EXTRA_ALL")' LETSENCRYPT_EMAIL=... \\"
+        note "    ALERT_EMAIL=${ALERT_EMAIL:-...}$([ "$KEEP_TOKEN" = yes ] && echo ' KEEP_GITHUB_TOKEN=yes') \\"
         note "    bash $HOST/$SERVER_SCRIPT"
     fi
 fi

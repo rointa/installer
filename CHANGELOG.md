@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-10: no token left on the server, an alert address
+
+- **The GitHub token is removed from the host once the run has finished** (prod): from its `auth.json`, the file too
+  when nothing else is in it. The server script removes it from the deploy user's Composer auth and git credentials,
+  and `rointa-deploy` takes it from `GITHUB_TOKEN` or asks for it. `--keep-token` (`KEEP_TOKEN=yes`, handed off as
+  `KEEP_GITHUB_TOKEN=yes`) keeps it, as before.
+- **`--alert-email`** (`ALERT_EMAIL`): where the server's health and backup alerts go, handed off to the server script.
+  A placeholder address (`your@example.com`, `@localhost`, a `.test` domain) stops the run.
+
 ## 2026-12-09: the caller's umask
 
 - **The installer sets `umask 022` at its start**, as the server scripts do. Run under a strict umask (077), it made the

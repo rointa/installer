@@ -144,7 +144,8 @@ the value shown, and `-` leaves it empty. It asks for:
 - the super admin (a password is generated when none is given, and shown once);
 - the time zone, swap and ffmpeg;
 - the CDN and the certificate method;
-- the WAL archive's bucket.
+- the alert address (`ALERT_EMAIL`), the off-site backup bucket (`BACKUP_S3_*`) and WAL archiving;
+- the frontend's www alias (`WWW_ALIAS`).
 
 With `--yes` it asks nothing and keeps its defaults. Set the backend up first, then the frontend: the backend's last
 lines give the `REVERB_APP_KEY` the frontend asks for.
@@ -160,6 +161,12 @@ It travels only in headers: curl's, given on its stdin; git's, through `GIT_CONF
 never put in a URL or a git config, never printed or logged. Composer gets it through `composer config --auth` (the
 host's `auth.json`, 0600). It needs read access to the organization's repositories (`contents: read` for a
 fine-grained token).
+
+It is not kept on the server: once the run has finished, the token is removed from the host's `auth.json` (the file
+too, when nothing else is in it), and the server script removes it from the deploy user's Composer auth and git
+credentials. `rointa-deploy` and `rointa-rollback` then take it from `GITHUB_TOKEN`, else ask for it on a terminal.
+`--keep-token` (`KEEP_TOKEN=yes`, handed off as `KEEP_GITHUB_TOKEN=yes`) keeps the old behaviour: the token stays in
+`auth.json` and the deploy user's auth, for deploys with nobody at a terminal.
 
 ## Usage
 
@@ -179,6 +186,8 @@ is also an environment variable, and `--yes` takes the defaults.
 | `--estate=PATH` | `ESTATE_DIR` | dev: the estate's folder (default: the one holding this installer, else a `<folder>/*` path repository the host already has) |
 | `--constraint=C` | `ROINTA_CONSTRAINT` | the estate's release, a constraint or a tag. Asked, offering `^` the newest `vX.Y.Z` tag of the app's package (prod: on GitHub; dev: in the estate's folder); Enter keeps it, an answer overrides it |
 | | `GITHUB_TOKEN` | prod: else asked first, hidden (enter: the host's, the old host's or Composer's global token), then checked with GitHub |
+| `--keep-token` | `KEEP_TOKEN=yes` | prod: the token stays in the host's `auth.json` and the deploy user's auth (default: removed after the run) |
+| `--alert-email=ADDRESS` | `ALERT_EMAIL` | prod: where the server's health and backup alerts go, handed off to the server script (a placeholder such as `you@example.com` is refused) |
 | `--from=PATH` | `FROM_DIR` | the old host, after a Laravel upgrade (see "Laravel upgrades") |
 | `--carry-data`, `--no-carry-data` | `CARRY_DATA` | `--from`: storage/app and the SQLite database too (asked: yes) |
 | `--no-carry-packages` | `CARRY_PACKAGES=no` | `--from`: the old composer.json's own packages are not required again |
@@ -220,7 +229,8 @@ What a run does, in order:
 6. **composer.json**, each edit made through `composer config` and only where something is missing:
    - dev: one symlinked path repository, `<estate>/*`, with `minimum-stability` dev and `prefer-stable`;
    - prod: one VCS repository per package the app lists, `preferred-install` dist, and the token through
-     `composer config --auth` (the host's `auth.json`, 0600);
+     `composer config --auth` (the host's `auth.json`, 0600; removed again once the run has finished, unless
+     `--keep-token`);
    - with `--from`, the old host's own packages.
 7. **The app's install**: its requires, the one `composer update` (`--no-scripts`; prod also `--no-dev`), then
    `composer dump-autoload` (prod: `--no-dev --optimize`), then its installers. The host's own `post-update-cmd` does
@@ -228,8 +238,8 @@ What a run does, in order:
    dump still runs `package:discover`.
 8. **Prod, on Ubuntu, as root**, when chosen: the hand-off to the side's server script from the host's own vendor
    (`x-assistants/scripts/server/ubuntu-26.04-backend.sh`, `o-bases/scripts/server/ubuntu-26.04-frontend.sh`). It gets
-   `APP_PACKAGE`, `APP_DIR`, `ROINTA_CONSTRAINT`, `GITHUB_TOKEN`, `APP_ENV_EXTRA` and the app's values (its domains,
-   `APP_NAME`, the frontend's `REVERB_APP_KEY`). The app's steps then stop after the resolution, and the server script
+   `APP_PACKAGE`, `APP_DIR`, `ROINTA_CONSTRAINT`, `GITHUB_TOKEN`, `KEEP_GITHUB_TOKEN`, `ALERT_EMAIL` (when given),
+   `APP_ENV_EXTRA` and the app's values (its domains, `APP_NAME`, the frontend's `REVERB_APP_KEY`). The app's steps then stop after the resolution, and the server script
    runs the installers. Without the hand-off, the summary prints the server script's command.
    - **One resolution:** with the hand-off, step 7 also requires the server script's runtime (`SERVER_REQUIRES`: the
      backend's Octane, Horizon, Reverb and web push, the frontend's Octane; RoadRunner's packages when
